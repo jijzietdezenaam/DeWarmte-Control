@@ -43,6 +43,9 @@ class RoomCfg:
     fan: str | None = None   # optioneel: fan-entiteit (radiatorventilatoren)
     away: float | None = None        # K lager als niemand thuis is (None = algemene instelling)
     price_down: float | None = None  # max. K lager als stroom duur is (None = algemene instelling)
+    cold_day: float | None = None    # dag/nacht-doel als het buiten koud is (koud=19,5/18,5@2)
+    cold_night: float | None = None
+    cold_below: float | None = None  # buitentemperatuur waaronder dat geldt (1 °C hysterese)
 
 
 def _num(text: str) -> float:
@@ -54,7 +57,8 @@ def parse_room_config(text: str | None) -> list[RoomCfg]:
     `climate.woonkamer_2 | Woonkamer | sensor.temp | climate.trv | number.open | number.dicht | 20 | 19 | fan.jaga | afwezig=1 | duur=0,5`
 
     Na de nachttemperatuur mogen in willekeurige volgorde komen: een fan-entiteit (`fan.…`),
-    `afwezig=K` (zoveel lager als niemand thuis is) en `duur=K` (max. zoveel lager bij dure stroom).
+    `afwezig=K` (zoveel lager als niemand thuis is), `duur=K` (max. zoveel lager bij dure stroom) en
+    `koud=DAG/NACHT@BUITEN` (ander dag/nachtdoel als het buiten op of onder BUITEN °C is).
     """
     out: list[RoomCfg] = []
     for line in (text or "").replace(";", "\n").splitlines():
@@ -65,7 +69,7 @@ def parse_room_config(text: str | None) -> list[RoomCfg]:
             day, night = _num(p[6]), _num(p[7])
         except ValueError:
             continue
-        fan = away = price = None
+        fan = away = price = cday = cnight = cbelow = None
         for extra in p[8:]:
             key, _, val = extra.partition("=")
             key = key.strip().lower()
@@ -76,9 +80,16 @@ def parse_room_config(text: str | None) -> list[RoomCfg]:
                     away = max(0.0, _num(val))
                 elif key in ("duur", "price") and val:
                     price = max(0.0, _num(val))
+                elif key in ("koud", "cold") and val:
+                    temps, _, below = val.partition("@")
+                    d_, _, n_ = temps.partition("/")
+                    cday = _num(d_)
+                    cnight = _num(n_) if n_.strip() else cday
+                    cbelow = _num(below) if below.strip() else 0.0
             except ValueError:
                 continue
-        out.append(RoomCfg(p[0], p[1] or p[0], p[2], p[3], p[4], p[5], day, night, fan, away, price))
+        out.append(RoomCfg(p[0], p[1] or p[0], p[2], p[3], p[4], p[5], day, night, fan, away, price,
+                           cday, cnight, cbelow))
     return out
 
 

@@ -104,6 +104,8 @@ def test_overheat_and_off_and_parse():
                              "climate.b | B | sensor.b | climate.tb | number.o2 | number.c2 | 19 | 18")
     assert [r.key for r in rows] == ["climate.a", "climate.b"] and rows[0].fan == "fan.x" and rows[1].fan is None
     assert rows[0].day == 20.5
+    c = parse_room_config("climate.a | A | s | t | o | c | 20 | 19 | fan.x | koud=19,5/18,5@2")[0]
+    assert (c.cold_day, c.cold_night, c.cold_below, c.fan) == (19.5, 18.5, 2.0, "fan.x")
 
 
 

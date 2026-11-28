@@ -109,6 +109,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         self._supply_weight = 0.0
         self.supply_info: dict = {}
         self._trv_set: dict[str, float] = {}
+        self._cold_rooms: set[str] = set()        # kamers met het koud-weer-doel (koud=…@…)
         self._room_offset: dict[str, float] = {}   # werkelijke prijs-offset per kamer (na begrenzing)
         self._room_task = None
         self.cop = CopStats()
@@ -1020,9 +1021,22 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         if not home and off < 0:
             off = min(0.0, off + away)                   # afwezig en duur stapelen niet: de grootste telt
         self._room_offset[key] = off
-        presets = {"comfort_temp": cfg.day, "eco_temp": cfg.night,
-                   "comfort_away_temp": cfg.day - away, "eco_away_temp": cfg.night - away}
-        return p.room_target(key, presets, home, now, None, offset=off, band_down=down)
+        day, night = cfg.day, cfg.night
+        if cfg.cold_below is not None:
+            to = self._outdoor(self._last_values) if self._last_values else None
+            if to is not None:
+                if to <= cfg.cold_below:
+                    self._cold_rooms.add(key)
+                elif to >= cfg.cold_below + 1.0:
+                    self._cold_rooms.discard(key)
+            if key in self._cold_rooms:
+                day, night = cfg.cold_day, cfg.cold_night
+        presets = {"comfort_temp": day, "eco_temp": night,
+                   "comfort_away_temp": day - away, "eco_away_temp": night - away}
+        target, why = p.room_target(key, presets, home, now, None, offset=off, band_down=down)
+        if key in self._cold_rooms:
+            why = f"{why} (koud buiten: {day:g}/{night:g})"
+        return target, why
 
     async def _room_step(self, v: dict) -> None:
         if not self.room_cfgs:

@@ -364,6 +364,9 @@ Voorheen gingen de kamers om de beurt: de ene kamer was op temperatuur, en daarn
 
 **Herstart:** de eerste 15 minuten na een herstart zet de regeling de pomp niet meer uit.
 
+## Nieuw in 3.9.1: ander kamerdoel bij kou
+Met `koud=DAG/NACHT@BUITEN` op de regel van een kamer krijgt die kamer een ander dag- en nachtdoel zodra het buiten op of onder BUITEN °C is. Een voorbeeld: `| koud=19,5/18,5@3`. Wordt het weer 1 °C warmer dan die grens, dan gelden de gewone doelen weer. De reden bij het kamerdoel vermeldt dan "koud buiten".
+
 ## Nieuw in 3.9.0: bij kou eerst Stil
 - Met `normal_when_cold = 0` start de pomp ook onder de vorstgrens in **Stil**. Hij schakelt pas naar Normaal als het aanvoersetpoint 10 minuten lang minstens 2 °C niet gehaald wordt.
 - Dat tekort telt pas mee **20 minuten na het starten of na het ontdooien**. Het water moet dan eerst kunnen opwarmen, en dat opwarmen is geen gebrek aan vermogen.

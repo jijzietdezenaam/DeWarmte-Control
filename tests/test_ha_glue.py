@@ -381,6 +381,11 @@ async def main():
     c._last_room = 0; await upd()
     assert c.room_info["climate.woonkamer"]["charge_target"] == c.room_info["climate.woonkamer"]["target"] + 0.5
     assert c.room_info["climate.b"]["charge_target"] <= max(20.0, c.room_info["climate.b"]["target"] or 0)
+    # koud buiten (1,5 °C): ander dag/nachtdoel volgens koud=…@2
+    import dataclasses
+    cold_cfg = dataclasses.replace(c.room_cfgs[0], cold_day=19.5, cold_night=18.5, cold_below=2.0)
+    t_cold, why_cold = c._room_target(cold_cfg.key, cold_cfg, time.time(), True, False)
+    assert "koud buiten" in why_cold and "comfort) 19.5" in why_cold, (t_cold, why_cold)
     # uitzetten: TRV's krijgen hun eigen regeling terug
     await c.async_set_room_control(False)
     assert h.states.d["number.w_open"].state == "100" and h.states.d["number.w_close"].state == "0"
