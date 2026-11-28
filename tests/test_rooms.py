@@ -106,6 +106,8 @@ def test_overheat_and_off_and_parse():
     assert rows[0].day == 20.5
     c = parse_room_config("climate.a | A | s | t | o | c | 20 | 19 | fan.x | koud=19,5/18,5@2")[0]
     assert (c.cold_day, c.cold_night, c.cold_below, c.fan) == (19.5, 18.5, 2.0, "fan.x")
+    a = parse_room_config("climate.a | A | s | t | o | c | 20 | 19 | afwezig=18/17,5 | duur=0,5")[0]
+    assert (a.away_day, a.away_night, a.away, a.price_down) == (18.0, 17.5, None, 0.5)
 
 
 

@@ -364,6 +364,9 @@ Voorheen gingen de kamers om de beurt: de ene kamer was op temperatuur, en daarn
 
 **Herstart:** de eerste 15 minuten na een herstart zet de regeling de pomp niet meer uit.
 
+## Nieuw in 3.9.4: vaste afwezig-temperaturen
+Met `afwezig=DAG/NACHT` geef je een kamer vaste temperaturen voor als er niemand thuis is, bijvoorbeeld `afwezig=18/17,5`. Dat is iets anders dan een verlaging met een aantal graden, zoals `afwezig=1`.
+
 ## Nieuw in 3.9.3: warme periode bij kou
 Je kunt bij een warme periode twee temperaturen opgeven, bijvoorbeeld `climate.badkamer | 21/20 | ma-vr 05:30-07:30 | …`. Dan geldt 21 °C, en 20 °C zolang de kamer zijn koud-weer-doel heeft (`koud=…@…` in de kamerregeling). Een warme periode geldt alleen als er iemand thuis is.
 

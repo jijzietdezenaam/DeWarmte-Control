@@ -1026,6 +1026,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         if man:
             self.rooms_ctl.manual.pop(key, None)
         away = p.s.away_drop if cfg.away is None else cfg.away
+        if cfg.away_day is not None:
+            away = max(0.0, cfg.day - cfg.away_day)       # vaste afwezig-temperatuur: verlaging t.o.v. dagdoel
         ret_why = ""
         ret = None if home else self._return_ts()
         if ret is not None and now < ret + 3600:
@@ -1050,8 +1052,12 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
                     self._cold_rooms.discard(key)
             if key in self._cold_rooms:
                 day, night = cfg.cold_day, cfg.cold_night
+        if cfg.away_day is not None:
+            a_day, a_night = min(day, cfg.away_day), min(night, cfg.away_night)
+        else:
+            a_day, a_night = day - away, night - away
         presets = {"comfort_temp": day, "eco_temp": night,
-                   "comfort_away_temp": day - away, "eco_away_temp": night - away}
+                   "comfort_away_temp": a_day, "eco_away_temp": a_night}
         target, why = p.room_target(key, presets, home, now, None, offset=off, band_down=down,
                                     cold=key in self._cold_rooms)
         if key in self._cold_rooms:

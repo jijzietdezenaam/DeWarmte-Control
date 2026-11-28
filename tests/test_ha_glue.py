@@ -386,6 +386,10 @@ async def main():
     cold_cfg = dataclasses.replace(c.room_cfgs[0], cold_day=19.5, cold_night=18.5, cold_below=2.0)
     t_cold, why_cold = c._room_target(cold_cfg.key, cold_cfg, time.time(), True, False)
     assert "koud buiten" in why_cold and "comfort) 19.5" in why_cold, (t_cold, why_cold)
+    # vaste afwezig-temperaturen (afwezig=18/17,5)
+    abs_cfg = dataclasses.replace(c.room_cfgs[0], away_day=18.0, away_night=17.5)
+    t_abs, why_abs = c._room_target(abs_cfg.key, abs_cfg, time.time(), False, False)
+    assert "afwezig 18" in why_abs or "afwezig 17.5" in why_abs, (t_abs, why_abs)
     # terugtijd: ver weg = extra lager, vlak voor terugkomst = thuisdoel (opwarmen)
     c.cfg["return_entity"] = "input_datetime.terug"
     base_cfg = c.room_cfgs[0]
