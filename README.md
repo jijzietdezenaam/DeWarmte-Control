@@ -364,6 +364,10 @@ Voorheen gingen de kamers om de beurt: de ene kamer was op temperatuur, en daarn
 
 **Herstart:** de eerste 15 minuten na een herstart zet de regeling de pomp niet meer uit.
 
+## Nieuw in 3.9.5: absoluut minimum per kamer
+- Met `min=T` op de regel van een kamer komt het kamerdoel nooit onder T °C, ook niet bij dure stroom of als er niemand thuis is.
+- Bij vaste afwezig-temperaturen (`afwezig=DAG/NACHT`) mag de verlaging voor dure stroom er nog wel af, tot aan dat minimum.
+
 ## Nieuw in 3.9.4: vaste afwezig-temperaturen
 Met `afwezig=DAG/NACHT` geef je een kamer vaste temperaturen voor als er niemand thuis is, bijvoorbeeld `afwezig=18/17,5`. Dat is iets anders dan een verlaging met een aantal graden, zoals `afwezig=1`.
 

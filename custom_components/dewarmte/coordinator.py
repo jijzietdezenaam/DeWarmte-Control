@@ -1027,7 +1027,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             self.rooms_ctl.manual.pop(key, None)
         away = p.s.away_drop if cfg.away is None else cfg.away
         if cfg.away_day is not None:
-            away = max(0.0, cfg.day - cfg.away_day)       # vaste afwezig-temperatuur: verlaging t.o.v. dagdoel
+            away = 0.0                                    # vaste afwezig-temperatuur: dure stroom mag er nog af (tot min=)
         ret_why = ""
         ret = None if home else self._return_ts()
         if ret is not None and now < ret + 3600:
@@ -1062,6 +1062,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
                                     cold=key in self._cold_rooms)
         if key in self._cold_rooms:
             why = f"{why} (koud buiten: {day:g}/{night:g})"
+        if cfg.floor is not None and target is not None and target < cfg.floor:
+            target, why = cfg.floor, f"{why}, minimum {cfg.floor:g}"
         return target, why + ret_why
 
     async def _room_step(self, v: dict) -> None:

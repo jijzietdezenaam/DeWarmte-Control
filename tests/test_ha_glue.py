@@ -390,6 +390,8 @@ async def main():
     abs_cfg = dataclasses.replace(c.room_cfgs[0], away_day=18.0, away_night=17.5)
     t_abs, why_abs = c._room_target(abs_cfg.key, abs_cfg, time.time(), False, False)
     assert "afwezig 18" in why_abs or "afwezig 17.5" in why_abs, (t_abs, why_abs)
+    flo_cfg = dataclasses.replace(abs_cfg, floor=24.0)
+    _tf = c._room_target(flo_cfg.key, flo_cfg, time.time(), False, False); assert _tf[0] == 24.0 and "minimum" in _tf[1], _tf
     # terugtijd: ver weg = extra lager, vlak voor terugkomst = thuisdoel (opwarmen)
     c.cfg["return_entity"] = "input_datetime.terug"
     base_cfg = c.room_cfgs[0]
