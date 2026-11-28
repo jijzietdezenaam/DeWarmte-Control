@@ -75,14 +75,19 @@ def _days(spec: str) -> set[int]:
 
 
 def parse_schedules(text: str | None) -> dict[str, dict]:
-    """Regels: `climate.badkamer | 21 | ma-vr 05:30-07:30, 20:00-22:30 | za-zo 08:00-10:00, 20:00-22:30`."""
+    """Regels: `climate.badkamer | 21 | ma-vr 05:30-07:30, 20:00-22:30 | za-zo 08:00-10:00, 20:00-22:30`.
+
+    `21/20` als temperatuur: 21 °C, en 20 °C zolang de kamer zijn koud-weer-doel heeft (koud=…@… in de kamerregeling).
+    """
     out: dict[str, dict] = {}
     for line in (text or "").replace(";", "\n").splitlines():
         parts = [p.strip() for p in line.split("|")]
         if len(parts) < 3 or not parts[0].startswith("climate."):
             continue
+        warm, _, cold = parts[1].partition("/")
         try:
-            temp = float(parts[1].replace(",", "."))
+            temp = float(warm.replace(",", "."))
+            temp_cold = float(cold.replace(",", ".")) if cold.strip() else None
         except ValueError:
             continue
         periods = []
@@ -99,7 +104,7 @@ def parse_schedules(text: str | None) -> dict[str, dict]:
                 hb, mb = _hm(b.strip())
                 periods.append((days, ha * 60 + ma, hb * 60 + mb))
         if periods:
-            out[parts[0]] = {"temp": temp, "periods": periods}
+            out[parts[0]] = {"temp": temp, "temp_cold": temp_cold, "periods": periods}
     return out
 
 
@@ -254,7 +259,7 @@ class PricePlanner:
         except (TypeError, ValueError):
             return None
 
-    def warm_period(self, room: str, wall: float) -> float | None:
+    def warm_period(self, room: str, wall: float, cold: bool = False) -> float | None:
         """Doel van een actieve warme periode (inclusief voorloop), anders None."""
         sch = self.schedules.get(room)
         if not sch:
@@ -269,12 +274,12 @@ class PricePlanner:
                     continue
                 stop = end if end > start else end + 1440
                 if start - lead <= minute < stop:
-                    return sch["temp"]
+                    return sch["temp_cold"] if cold and sch.get("temp_cold") is not None else sch["temp"]
         return None
 
     def room_target(self, room: str, presets: dict, home: bool, wall: float,
                     current_target: float | None, offset: float | None = None,
-                    band_down: float | None = None) -> tuple[float | None, str]:
+                    band_down: float | None = None, cold: bool = False) -> tuple[float | None, str]:
         s = self.s
         off = self.offset if offset is None else offset
         down = s.band_down if band_down is None else band_down
@@ -282,7 +287,7 @@ class PricePlanner:
         base = self.base_target(presets, night, home)
         if base is None:
             return None, "geen preset-temperaturen"
-        warm = self.warm_period(room, wall) if home else None
+        warm = self.warm_period(room, wall, cold) if home else None
         capped = room in self.capped
         if capped and current_target is not None and current_target > s.room_max + 0.05:
             self.override_until.pop(room, None)          # boven het maximum: ook handmatig niet toestaan

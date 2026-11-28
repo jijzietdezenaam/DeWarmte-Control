@@ -1052,7 +1052,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
                 day, night = cfg.cold_day, cfg.cold_night
         presets = {"comfort_temp": day, "eco_temp": night,
                    "comfort_away_temp": day - away, "eco_away_temp": night - away}
-        target, why = p.room_target(key, presets, home, now, None, offset=off, band_down=down)
+        target, why = p.room_target(key, presets, home, now, None, offset=off, band_down=down,
+                                    cold=key in self._cold_rooms)
         if key in self._cold_rooms:
             why = f"{why} (koud buiten: {day:g}/{night:g})"
         return target, why + ret_why

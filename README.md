@@ -364,6 +364,9 @@ Voorheen gingen de kamers om de beurt: de ene kamer was op temperatuur, en daarn
 
 **Herstart:** de eerste 15 minuten na een herstart zet de regeling de pomp niet meer uit.
 
+## Nieuw in 3.9.3: warme periode bij kou
+Je kunt bij een warme periode twee temperaturen opgeven, bijvoorbeeld `climate.badkamer | 21/20 | ma-vr 05:30-07:30 | …`. Dan geldt 21 °C, en 20 °C zolang de kamer zijn koud-weer-doel heeft (`koud=…@…` in de kamerregeling). Een warme periode geldt alleen als er iemand thuis is.
+
 ## Nieuw in 3.9.2: verwachte terugkomst
 - Kies bij **Verwachte terugkomst** een `input_datetime` met datum en tijd.
 - Is er niemand thuis en ligt die tijd nog meer dan `return_preheat_h` uur weg (standaard 2,5 uur)? Dan gaan de kamers nog `away_long_extra` lager (standaard 1 °C extra, bovenop de gewone afwezig-verlaging).

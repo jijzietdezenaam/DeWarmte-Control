@@ -460,6 +460,11 @@ def test_planner_warm_periods_bathroom():
     p.offset = -1.0
     tgt, why = p.room_target("climate.badkamer", presets, True, at(mon, 21, 0), None)
     assert tgt == 20.0 and "warme periode" in why                    # prijs-offset ook in warme periode
+    p2 = pl.PricePlanner(pl.PlanSettings(), None, sch.replace("| 21 |", "| 21/20 |"))
+    p2.offset = 0.0
+    assert p2.room_target("climate.badkamer", presets, True, at(mon, 6, 30), None)[0] == 21.0
+    assert p2.room_target("climate.badkamer", presets, True, at(mon, 6, 30), None, cold=True)[0] == 20.0   # koud buiten
+    assert p2.room_target("climate.badkamer", presets, False, at(mon, 6, 30), None, cold=True)[0] == 19.5  # niemand thuis: geen warme periode
 
 # ---- 3.5: meldingen, compressorstarts, tapmomenten leren, weekrapport
 ins = load("insights")
