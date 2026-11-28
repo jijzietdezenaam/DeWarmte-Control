@@ -364,6 +364,12 @@ Voorheen gingen de kamers om de beurt: de ene kamer was op temperatuur, en daarn
 
 **Herstart:** de eerste 15 minuten na een herstart zet de regeling de pomp niet meer uit.
 
+## Nieuw in 3.9.2: verwachte terugkomst
+- Kies bij **Verwachte terugkomst** een `input_datetime` met datum en tijd.
+- Is er niemand thuis en ligt die tijd nog meer dan `return_preheat_h` uur weg (standaard 2,5 uur)? Dan gaan de kamers nog `away_long_extra` lager (standaard 1 °C extra, bovenop de gewone afwezig-verlaging).
+- Vanaf `return_preheat_h` uur vóór de terugkomst gelden weer de thuisdoelen, zodat het huis op tijd warm is.
+- Tot één uur na de opgegeven tijd telt die tijd mee. Daarna doet hij niets meer, totdat er een nieuwe tijd is ingevuld.
+
 ## Nieuw in 3.9.1: ander kamerdoel bij kou
 Met `koud=DAG/NACHT@BUITEN` op de regel van een kamer krijgt die kamer een ander dag- en nachtdoel zodra het buiten op of onder BUITEN °C is. Een voorbeeld: `| koud=19,5/18,5@3`. Wordt het weer 1 °C warmer dan die grens, dan gelden de gewone doelen weer. De reden bij het kamerdoel vermeldt dan "koud buiten".
 

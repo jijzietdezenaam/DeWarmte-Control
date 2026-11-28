@@ -38,6 +38,8 @@ class PlanSettings:
     vacation_room: float = 17.0     # kamerdoel tijdens vakantiemodus
     vacation_preheat_h: float = 6.0 # zoveel uur vóór terugkomst weer normaal regelen (huis + boiler opwarmen)
     away_drop: float = 1.0          # zoveel K lager als er niemand thuis is (DeWarmte-thermostaten)
+    away_long_extra: float = 1.0    # terugtijd bekend en nog ver weg: nog zoveel K extra lager
+    return_preheat_h: float = 2.5   # zoveel uur vóór de terugtijd weer op het thuisdoel regelen
 
     @classmethod
     def from_dict(cls, d: dict) -> "PlanSettings":

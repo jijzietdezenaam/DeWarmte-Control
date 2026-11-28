@@ -386,6 +386,18 @@ async def main():
     cold_cfg = dataclasses.replace(c.room_cfgs[0], cold_day=19.5, cold_night=18.5, cold_below=2.0)
     t_cold, why_cold = c._room_target(cold_cfg.key, cold_cfg, time.time(), True, False)
     assert "koud buiten" in why_cold and "comfort) 19.5" in why_cold, (t_cold, why_cold)
+    # terugtijd: ver weg = extra lager, vlak voor terugkomst = thuisdoel (opwarmen)
+    c.cfg["return_entity"] = "input_datetime.terug"
+    base_cfg = c.room_cfgs[0]
+    t_home, _ = c._room_target(base_cfg.key, base_cfg, time.time(), True, False)
+    t_away, _ = c._room_target(base_cfg.key, base_cfg, time.time(), False, False)
+    h.states.d["input_datetime.terug"] = St("2030-01-01 18:00:00", has_date=True, timestamp=time.time() + 6 * 3600)
+    t_long, why_long = c._room_target(base_cfg.key, base_cfg, time.time(), False, False)
+    assert "lang weg" in why_long and t_long <= t_away - 0.5 + 1e-9, (t_long, t_away, why_long)
+    h.states.d["input_datetime.terug"] = St("2030-01-01 18:00:00", has_date=True, timestamp=time.time() + 3600)
+    t_pre, why_pre = c._room_target(base_cfg.key, base_cfg, time.time(), False, False)
+    assert "opwarmen voor thuiskomst" in why_pre and t_pre == t_home, (t_pre, t_home, why_pre)
+    c.cfg.pop("return_entity")
     # uitzetten: TRV's krijgen hun eigen regeling terug
     await c.async_set_room_control(False)
     assert h.states.d["number.w_open"].state == "100" and h.states.d["number.w_close"].state == "0"

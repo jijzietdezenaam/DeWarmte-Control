@@ -19,7 +19,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from . import registers as R
 from .bus import ModbusBus, ModbusError, ModbusTimeout, read_registers
-from .const import (CONF_CAPPED, CONF_ROOM_CFG, CONF_COLD_EXCLUDE, CONF_DOWN_TOPIC, CONF_NOTIFY, CONF_OUTDOOR, CONF_PRESENCE, CONF_PRICE_SERVICE, CONF_SCHEDULES, CONF_PRICE, CONF_PRICE_LEVEL, CONF_ROOMS, CONF_TRV_ROOMS,
+from .const import (CONF_CAPPED, CONF_ROOM_CFG, CONF_COLD_EXCLUDE, CONF_DOWN_TOPIC, CONF_NOTIFY, CONF_OUTDOOR, CONF_PRESENCE, CONF_RETURN, CONF_PRICE_SERVICE, CONF_SCHEDULES, CONF_PRICE, CONF_PRICE_LEVEL, CONF_ROOMS, CONF_TRV_ROOMS,
                     CONF_UP_TOPIC, DOMAIN)
 from .engine import Engine, Inputs, Room, Settings
 from .insights import Alerts, CycleCounter, DhwLearner, DhwSettings, WeekStats
@@ -774,6 +774,17 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         await self._store.async_save(self._state())
         self.async_update_listeners()
 
+    def _return_ts(self) -> float | None:
+        """Verwachte terugkomst (epoch) uit de input_datetime, of None."""
+        ent = self.cfg.get(CONF_RETURN)
+        st = self.hass.states.get(ent) if ent else None
+        if st is None or st.state in ("unavailable", "unknown", ""):
+            return None
+        ts = _f(st.attributes.get("timestamp"))
+        if ts is None or not st.attributes.get("has_date", True):
+            return None
+        return ts
+
     def _home(self) -> bool:
         ent = self.cfg.get(CONF_PRESENCE)
         if not ent:
@@ -1015,6 +1026,14 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         if man:
             self.rooms_ctl.manual.pop(key, None)
         away = p.s.away_drop if cfg.away is None else cfg.away
+        ret_why = ""
+        ret = None if home else self._return_ts()
+        if ret is not None and now < ret + 3600:
+            if now >= ret - p.s.return_preheat_h * 3600:
+                home, ret_why = True, " (opwarmen voor thuiskomst " + time.strftime("%H:%M", time.localtime(ret)) + ")"
+            else:
+                away += p.s.away_long_extra
+                ret_why = " (lang weg tot " + time.strftime("%H:%M", time.localtime(ret)) + ")"
         down = p.s.band_down if cfg.price_down is None else cfg.price_down
         off = p.offset if self._plan_active() else 0.0
         off = max(off, -down)                            # duur: per kamer begrensd
@@ -1036,7 +1055,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         target, why = p.room_target(key, presets, home, now, None, offset=off, band_down=down)
         if key in self._cold_rooms:
             why = f"{why} (koud buiten: {day:g}/{night:g})"
-        return target, why
+        return target, why + ret_why
 
     async def _room_step(self, v: dict) -> None:
         if not self.room_cfgs:

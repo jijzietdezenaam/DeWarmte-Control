@@ -1,6 +1,6 @@
 """Constanten (geen Home Assistant-imports, zodat ze ook los te testen zijn)."""
 DOMAIN = "dewarmte"
-VERSION = "3.9.1"
+VERSION = "3.9.2"
 PLATFORMS = ["sensor", "binary_sensor", "switch", "button", "number", "datetime", "climate"]
 
 CONF_UP_TOPIC = "up_topic"
@@ -13,6 +13,7 @@ CONF_PRICE_LEVEL = "price_level_entity"
 CONF_BASIS = "setpoint_basis"
 CONF_NOTIFY = "notify_service"
 CONF_PRESENCE = "presence_entity"    # aan = iemand thuis
+CONF_RETURN = "return_entity"        # input_datetime: verwachte terugkomst (lang weg + op tijd opwarmen)
 CONF_PRICE_SERVICE = "price_service"  # bijv. tibber.get_prices
 CONF_SCHEDULES = "warm_periods"       # extra warme periodes per kamer (tekst)
 CONF_COLD_EXCLUDE = "cold_alert_exclude"  # kamers zonder "blijft te koud"-melding
@@ -55,6 +56,8 @@ PLAN_FIELDS = {
     "hold_min": (15, 180, 15, "Prijsslim: minimale duur van een kamerdoel (min)", "Price: minimum hold of a room target (min)"),
     "room_max": (15, 25, 0.5, "Absoluut maximum kamerdoel voor gekozen kamers (°C)", "Absolute maximum room target for selected rooms (°C)"),
     "away_drop": (0, 4, 0.5, "Niemand thuis: kamers zoveel lager (K)", "Nobody home: rooms this much lower (K)"),
+    "away_long_extra": (0, 4, 0.5, "Lang weg (terugtijd bekend): nog zoveel extra lager (K)", "Long away (return time set): this much extra lower (K)"),
+    "return_preheat_h": (0, 6, 0.5, "Terugtijd: zoveel uur vooraf weer opwarmen", "Return time: preheat this many hours before"),
     "vacation_room": (10, 20, 0.5, "Vakantiemodus: kamerdoel (°C)", "Vacation mode: room target (°C)"),
     "vacation_preheat_h": (0, 24, 1, "Vakantiemodus: zoveel uur vóór terugkomst opwarmen", "Vacation mode: preheat hours before return"),
 }
