@@ -37,6 +37,7 @@ GATE_DAYS = 7
 DEFICIT_MAX = 0.5                             # nooit meer dan 0,5 K onder doel
 BELOW_MAX_H = 1.0                             # en niet langer dan een uur onder doel
 CHARGE_K = 0.5                                # bij stoken laden kamers tot doel + 0,5
+RECOVER_K_H = 0.2                             # een kamer die ver onder doel zit mag rustig terugkomen (K/u)
 
 
 def _clip(x: float, lo: float, hi: float) -> float:
@@ -544,7 +545,8 @@ def simulate_plan(pi: PlanInput, cop: CopMap, supply: list[float | None], baseli
     out = {k: [] for k in keys}
     below = {k: 0.0 for k in keys}
     worst = {k: 0.0 for k in keys}
-    # wie nu al ver onder doel zit (bijv. net thuisgekomen) mag in 0,5 K/u terugkomen; dat is geen overtreding
+    # wie nu al ver onder doel zit (bijv. net thuisgekomen) mag rustig terugkomen (RECOVER_K_H); langzamer
+    # opwarmen is goedkoper dan met hoge aanvoer forceren
     tg0 = pi.targets[0] if pi.targets else {}
     init = {k: max(0.0, (tg0.get(k) or T[k]) - T[k]) for k in keys}
     elapsed = 0.0
@@ -589,11 +591,11 @@ def simulate_plan(pi: PlanInput, cop: CopMap, supply: list[float | None], baseli
                 if target is not None:
                     d = target - T[k]
                     worst[k] = max(worst[k], d)
-                    allowed = max(DEFICIT_MAX, init[k] - 0.5 * elapsed)
+                    allowed = max(DEFICIT_MAX, init[k] - RECOVER_K_H * elapsed)
                     below[k] = below[k] + h if d > 0.05 else 0.0
                     if d > allowed:
                         viol += (d - allowed) * h * 10
-                    if below[k] > max(BELOW_MAX_H, init[k] / 0.5 + BELOW_MAX_H):
+                    if below[k] > max(BELOW_MAX_H, init[k] / RECOVER_K_H + BELOW_MAX_H):
                         viol += h * 2
             if ts is not None and q > 0:
                 c = cop.cop(to, ts, pi.silent)
