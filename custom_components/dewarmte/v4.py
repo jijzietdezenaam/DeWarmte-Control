@@ -55,6 +55,7 @@ class V4:
         self.energy: list[dict] = []          # per dag: gemeten kWh en wat de huidige regeling (model) had gedaan
         self.objective = H.OBJ_EUR_KWH        # waarop het plan stuurt (punt 3)
         self._occ_backfilled = False
+        self._arr_backfilled = False
 
     # ------------------------------------------------------------------ opslag
     @property
@@ -73,6 +74,7 @@ class V4:
         self._backfilled = bool(st.get("backfilled"))
         self.steer_on = bool(st.get("steer_on"))
         self._occ_backfilled = bool(st.get("occ_backfilled"))
+        self._arr_backfilled = bool(st.get("arr_backfilled"))
         self.objective = st.get("objective") if st.get("objective") in H.OBJECTIVES else H.OBJ_EUR_KWH
         self.energy = st.get("energy") or []
 
@@ -81,7 +83,8 @@ class V4:
                 "emitters": self.emitters, "cop": self.cop.export(), "fc": self.fc.export(),
                 "scores": self.scores[-60:], "last_fit_day": self._last_fit_day, "backfilled": self._backfilled,
                 "steer_on": self.steer_on, "energy": self.energy[-60:], "objective": self.objective,
-                "occ_backfilled": self._occ_backfilled}
+                "occ_backfilled": self._occ_backfilled,
+                "arr_backfilled": self._arr_backfilled}
 
     def save(self, delay: float = 30) -> None:
         self._store.async_delay_save(self._export, delay)
@@ -147,6 +150,11 @@ class V4:
             self._occ_backfilled = True
             self._busy = True
             self._spawn(self._async_occ_backfill(now - H.KEEP_S, now), "dewarmte_v4_bezetting")
+            return
+        if not self._arr_backfilled and self.c._persons and self.c.cfg.get("arrival_learn", True):
+            self._arr_backfilled = True
+            self._busy = True
+            self._spawn(self._async_arr_backfill(now - 56 * 86400, now), "dewarmte_v4_thuiskomst")
             return
         need_fit = (self._last_fit_day != day and (lt.tm_hour, lt.tm_min) >= (FIT_HOUR, FIT_MIN)) or \
             (not any(p.fitted_at for p in self.params.values()) and self.samples.days() >= 2)
@@ -228,6 +236,55 @@ class V4:
                     occ.event(key, t, on)
         _LOGGER.info("V4: %d bed/camera-gebeurtenissen nagespeeld", len(events))
         self.save(5)
+
+    async def _async_arr_backfill(self, start: float, end: float) -> None:
+        """Wanneer kwamen jullie thuis? Uit de geschiedenis van de personen, zodat het ritme meteen bekend is."""
+        from datetime import timezone
+        from homeassistant.components.recorder import get_instance
+        from homeassistant.components.recorder.history import get_significant_states
+        from .arrival import Arrivals
+        persons = list(self.c._persons)
+        if not persons or self.c.arrivals.rec:
+            return
+        t0 = datetime.fromtimestamp(start, timezone.utc)
+        t1 = datetime.fromtimestamp(end, timezone.utc)
+        hist = await get_instance(self.hass).async_add_executor_job(
+            lambda: get_significant_states(self.hass, t0, t1, persons, None, True, True, False, True))
+        events = []
+        for eid, states in (hist or {}).items():
+            for st in states:
+                s = st.state if hasattr(st, "state") else st.get("state")
+                t = st.last_changed.timestamp() if hasattr(st, "last_changed") else \
+                    datetime.fromisoformat(st["last_changed"]).timestamp()
+                events.append((t, eid, s))
+        cur: dict[str, str] = {}
+        replay = Arrivals()
+        for t, eid, s in sorted(events):
+            cur[eid] = s
+            known = [v for v in cur.values() if v not in ("unavailable", "unknown")]
+            if known:
+                replay.event(t, any(v == "home" for v in known))
+        self.c.arrivals.rec = replay.rec
+        _LOGGER.info("V4: %d thuiskomsten geleerd uit de geschiedenis", len(replay.rec))
+        self.save(5)
+
+    def preheat_hours(self, targets: dict[str, float | None], now: float) -> float | None:
+        """Opwarmtijd (uur) volgens het huismodel tot alle kamers met een hoger thuisdoel warm zijn."""
+        if not any(p.fitted_at for p in self.params.values()):
+            return None
+        c, s = self.c, self.c.settings
+        rows = self.samples.rows
+        temps = {k: (c.room_info.get(k) or {}).get("current") for k in self.rooms}
+        tms = {k: (H._tm_estimate(self.params[k].p, rows, len(rows) - 1, k) if k in self.params and rows else None)
+               for k in self.rooms}
+        to = c._outdoor(c._last_values) if c._last_values else None
+        if to is None and self.forecast:
+            to = self.forecast[0].get("to")
+        if to is None:
+            return None
+        curve = min(max(s.curve_start - s.curve_slope * to, s.min_supply), s.max_supply)
+        ts = min(curve + 2.0, s.max_supply, 40.0)
+        return H.preheat_hours(self.params, temps, tms, targets, to, ts)
 
     async def _async_fit(self, day: str, walk_forward: bool = False) -> None:
         self.status = "leren"

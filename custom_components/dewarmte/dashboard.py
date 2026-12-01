@@ -340,5 +340,14 @@ def _v4_view(r: Resolve, rooms: list[tuple[str, str, str]]) -> dict:
                             "{{ d.buiten_gem }} | {{ d.kwh_gemeten }} | {{ d.kwh_huidige_regeling_model }} | {{ d.uren_gestuurd }} |\n"
                             "{%% endfor %%}\n_Alleen verwarming (zonder tapwaterondersteuning). Op dagen zonder sturen laat dit zien "
                             "hoe goed het model het verbruik inschat._" % acc}
+    arr = r("sensor", "v4_arrival")
+    arr_md = {"type": "markdown", "title": "Thuiskomst",
+              "content": "{%% set a = states.%s.attributes %%}Verwacht: **{{ states('%s') }}**"
+                         "{%% if a.uitleg %%} · {{ a.uitleg }} · opwarmen vanaf **{{ a.opwarmen_vanaf }}** "
+                         "({{ a.opwarmen_uur }} u){%% endif %%}\n\n"
+                         "| dag | meestal thuis |\n|---|---|\n{%% for d, t in (a.thuiskomsten_per_dag or {}).items() %%}"
+                         "| {{ d }} | {{ t or '–' }} |\n{%% endfor %%}"
+                         "{%% for n, x in (a.afstand or {}).items() %%}\n{{ n }}: {{ x.afstand_km }} km"
+                         "{{ ' · richting huis' if x.richting_huis else '' }}{%% endfor %%}" % (arr, arr)}
     return {"title": "Plan (V4)", "path": "plan", "icon": "mdi:calendar-clock",
-            "cards": [steer, plan_md, vs_chart, energy_md, acc_md, cop_md, model_md]}
+            "cards": [steer, plan_md, arr_md, vs_chart, energy_md, acc_md, cop_md, model_md]}

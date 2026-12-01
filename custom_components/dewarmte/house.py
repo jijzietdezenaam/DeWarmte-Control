@@ -852,3 +852,42 @@ def replay_day(rows: list[dict], rooms: list[str], params: dict[str, RoomParams]
     return {"kwh_gemeten": round(measured, 2), "kwh_huidige_regeling_model": base.kwh_el,
             "uren_gestuurd": round(steer_h, 1), "buiten_gem": round(sum(h["to"] for h in hours) / len(hours), 1),
             "max_tekort": below}
+
+
+PREHEAT_OK_K = 0.3                            # opgewarmd = hooguit 0,3 K onder het thuisdoel
+
+
+def preheat_hours(params: dict[str, "RoomParams"], temps: dict[str, float | None], tms: dict[str, float | None],
+                  targets: dict[str, float | None], to: float, ts: float, max_h: float = 6.0,
+                  step_h: float = 1 / 12) -> float | None:
+    """Hoeveel uur stoken (alle kleppen open, aanvoer ts) tot elke kamer met een hoger thuisdoel op dat doel is.
+
+    Kamers zonder geleerd model, al warm genoeg, of die het binnen max_h niet halen (slecht model of te zwakke
+    radiator) tellen niet mee: daarop wachten zou alleen de rest veel te vroeg laten opwarmen.
+    Geeft None als er niets te rekenen valt."""
+    keys = [k for k, t in targets.items() if t is not None and temps.get(k) is not None
+            and params.get(k) is not None and params[k].fitted_at]
+    if not keys:
+        return None
+    T = {k: float(temps[k]) for k in keys}
+    tm = {k: float(tms.get(k) if tms.get(k) is not None else temps[k]) for k in keys}
+    need = {k for k in keys if T[k] < targets[k] - PREHEAT_OK_K}
+    if not need:
+        return 0.0
+    done: dict[str, float] = {}
+    t = 0.0
+    while t < max_h and len(done) < len(need):
+        mean = sum(T.values()) / len(T)
+        new = {}
+        for k in keys:
+            p = params[k].p
+            th = (mean * len(T) - T[k]) / (len(T) - 1) if len(T) > 1 else T[k]
+            u = 1.0 if T[k] < targets[k] else 0.0
+            T2 = T[k] + room_rate(p, T[k], tm[k], u, ts, to, th, 0.0) * step_h
+            new[k] = (T2, tm[k] + (1 - math.exp(-step_h / max(p[6], 0.5))) * (T2 - tm[k]))
+        t += step_h
+        for k in keys:
+            T[k], tm[k] = new[k]
+            if k in need and k not in done and T[k] >= targets[k] - PREHEAT_OK_K:
+                done[k] = t
+    return max(done.values()) if done else None

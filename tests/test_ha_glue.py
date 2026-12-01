@@ -107,6 +107,8 @@ class St:
 class States:
     def __init__(s): s.d = {}
     def get(s, e): return s.d.get(e)
+    def async_entity_ids(s, domain=None):
+        return [e for e in s.d if domain is None or e.startswith(domain + ".")]
 class Hass:
     dead = set()
     def async_create_task(s, coro, name=None):
@@ -425,12 +427,41 @@ async def main():
     t_home, _ = c._room_target(base_cfg.key, base_cfg, time.time(), True, False)
     t_away, _ = c._room_target(base_cfg.key, base_cfg, time.time(), False, False)
     h.states.d["input_datetime.terug"] = St("2030-01-01 18:00:00", has_date=True, timestamp=time.time() + 6 * 3600)
+    c._ret = c._return_info(time.time())
     t_long, why_long = c._room_target(base_cfg.key, base_cfg, time.time(), False, False)
-    assert "lang weg" in why_long and t_long <= t_away - 0.5 + 1e-9, (t_long, t_away, why_long)
-    h.states.d["input_datetime.terug"] = St("2030-01-01 18:00:00", has_date=True, timestamp=time.time() + 3600)
+    assert "terug om" in why_long and "opwarmen vanaf" in why_long and t_long <= t_away - 0.5 + 1e-9, \
+        (t_long, t_away, why_long)
+    h.states.d["input_datetime.terug"] = St("2030-01-01 18:00:00", has_date=True, timestamp=time.time() + 1800)
+    c._ret = c._return_info(time.time()); c._lead_cache = None
     t_pre, why_pre = c._room_target(base_cfg.key, base_cfg, time.time(), False, False)
     assert "opwarmen voor thuiskomst" in why_pre and t_pre == t_home, (t_pre, t_home, why_pre)
     c.cfg.pop("return_entity")
+    # V4 punt 6: geleerde thuiskomst als iedereen weg is
+    arrm = load("arrival")
+    h.states.d["person.p"] = St("not_home", latitude=52.20, longitude=6.41)
+    c.cfg["presence_entity"] = "input_boolean.thuis"; h.states.d["input_boolean.thuis"] = St("off")
+    c._persons = ["person.p"]
+    c.arrivals = arrm.Arrivals()
+    _lt = time.localtime()
+    t_now = time.mktime((_lt.tm_year, _lt.tm_mon, _lt.tm_mday, 12, 0, 0, 0, 0, -1))   # vast: 12:00 vandaag
+    for wk in range(4):
+        base = t_now - (wk + 1) * 7 * 86400
+        c.arrivals.event(base - 5 * 3600, False)
+        c.arrivals.event(base + 1800, True)                    # elke week op deze weekdag: ±30 min na 'nu' thuis
+    c.arrivals.event(t_now - 5 * 3600, False)
+    c._person_update(t_now)
+    ri = c._return_info(t_now)
+    assert ri is not None, c.arrivals.export()
+    if True:
+        assert ri["bron"] == "geleerd" and ri["lead"] > 0, ri
+        c._ret = ri
+        _tg, why_g = c._room_target(base_cfg.key, base_cfg, t_now, False, False)
+        assert "thuis" in why_g, why_g
+    assert c.arrival_state() and "thuiskomsten_per_dag" in c.arrival_attrs()
+    h.states.d["person.p"] = St("home")
+    assert c._return_info(t_now) is None                       # iemand thuis: geen geleerde thuiskomst
+    c._persons, c._ret = [], None
+    del h.states.d["person.p"]; c.cfg.pop("presence_entity")
     # uitzetten: TRV's krijgen hun eigen regeling terug
     await c.async_set_room_control(False)
     assert h.states.d["number.w_open"].state == "100" and h.states.d["number.w_close"].state == "0"

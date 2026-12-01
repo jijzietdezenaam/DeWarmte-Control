@@ -19,6 +19,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .v4 import V4
 from .occupancy import Occupancy, parse as parse_occupancy
+from .arrival import Approach, Arrivals, distance_km, effective_return
 from . import registers as R
 from .bus import ModbusBus, ModbusError, ModbusTimeout, read_registers
 from .const import (CONF_CAPPED, CONF_ROOM_CFG, CONF_COLD_EXCLUDE, CONF_DOWN_TOPIC, CONF_NOTIFY, CONF_OUTDOOR, CONF_PRESENCE, CONF_RETURN, CONF_PRICE_SERVICE, CONF_SCHEDULES, CONF_PRICE, CONF_PRICE_LEVEL, CONF_ROOMS, CONF_TRV_ROOMS,
@@ -86,6 +87,12 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         self.kids_away = False               # 'Kinderen afwezig' (alleen handmatig)
         self.occ = Occupancy(parse_occupancy(self.cfg.get(CONF_ROOM_CFG)))
         self._unsub_occ = None
+        self.arrivals = Arrivals()           # geleerde thuiskomst (V4 punt 6)
+        self.approach = Approach()           # afstand tot huis per persoon
+        self._persons: list[str] = []
+        self._unsub_pers = None
+        self._ret: dict | None = None        # verwachte thuiskomst: {"t","lead","why","bron"}
+        self._lead_cache: tuple[float, float, float] | None = None
         self.vacation_return: float | None = None   # epoch terugkomst; None = tot handmatig uit
         self._last_plan = 0.0
         self._last_price_fetch = 0.0
@@ -134,6 +141,11 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         if occ_ents:
             self._unsub_occ = async_track_state_change_event(self.hass, occ_ents, self._on_occ)
             self._occ_refresh(time.time())
+        self.arrivals = Arrivals(stored.get("arrivals"))
+        self._persons = sorted(self.hass.states.async_entity_ids("person"))
+        if self._persons and self.cfg.get("arrival_learn", True):
+            self._unsub_pers = async_track_state_change_event(self.hass, self._persons, self._on_person)
+            self._person_update(time.time())
         self.vacation_return = stored.get("vacation_return")
         self.planner = PricePlanner(PlanSettings.from_dict(self.cfg), stored.get("planner"), self.cfg.get(CONF_SCHEDULES),
                                     self._capped_rooms())
@@ -191,7 +203,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         return len(found)
 
     async def async_shutdown(self) -> None:
-        for unsub in (self._unsub, self._unsub_time, self._unsub_week, self._unsub_occ):
+        for unsub in (self._unsub, self._unsub_time, self._unsub_week, self._unsub_occ, self._unsub_pers):
             if unsub:
                 unsub()
         self._unsub = self._unsub_time = self._unsub_week = None
@@ -211,7 +223,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         return {**self.engine.export_state(), "control_enabled": self.control_enabled,
                 "plan_enabled": self.plan_enabled, "planner": self.planner.export_state(),
                 "vacation_on": self.vacation_on, "vacation_return": self.vacation_return, "kids_away": self.kids_away,
-                "occ": self.occ.export(),
+                "occ": self.occ.export(), "arrivals": self.arrivals.export(),
                 "cycles": self.cycles.export_state(), "dhw": self.dhw.export_state(),
                 "week": self.week.export_state(), "last_week": self.last_week,
                 "rooms": self.rooms_ctl.export_state(), "room_control": self.room_control,
@@ -780,6 +792,87 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
                 self.occ.event(key, ts, new.state == "on")
         self._occ_refresh(ts)
 
+    # ------------------------------------------------------------ thuiskomst (V4 punt 6)
+    @callback
+    def _on_person(self, event) -> None:
+        self._person_update(time.time())
+
+    def _person_update(self, now: float) -> None:
+        known, any_home = False, False
+        lat0, lon0 = self.hass.config.latitude, self.hass.config.longitude
+        for p in self._persons:
+            st = self.hass.states.get(p)
+            if st is None or st.state in ("unavailable", "unknown"):
+                continue
+            known = True
+            any_home = any_home or st.state == "home"
+            lat, lon = _f(st.attributes.get("latitude")), _f(st.attributes.get("longitude"))
+            km = 0.0 if st.state == "home" else (
+                distance_km(lat, lon, lat0, lon0) if lat is not None and lon is not None else None)
+            self.approach.update(p, now, km)
+        if known:
+            self.arrivals.event(now, any_home)
+
+    def _anyone_home(self) -> bool:
+        return any((st := self.hass.states.get(p)) is not None and st.state == "home" for p in self._persons)
+
+    def _return_info(self, now: float) -> dict | None:
+        """Verwachte thuiskomst: de handmatige 'terug om', anders geleerd + afstand (alleen als echt iedereen weg is)."""
+        manual = self._return_ts()
+        if manual is not None and now < manual + 3600:
+            return {"t": manual, "lead": self._preheat_lead(manual, now), "bron": "handmatig",
+                    "why": "terug om " + time.strftime("%H:%M", time.localtime(manual))}
+        if not self._persons or not self.cfg.get("arrival_learn", True) or self.vacation_on:
+            return None
+        if self._home() or self._anyone_home():
+            return None
+        people = [self.approach.state(p, now) for p in self._persons]
+        r = effective_return(now, self.arrivals.expected(now), people)
+        if r is None:
+            return None
+        t, why = r
+        return {"t": t, "lead": self._preheat_lead(t, now), "bron": "geleerd", "why": why}
+
+    def _preheat_lead(self, ret: float, now: float) -> float:
+        """Opwarmtijd in uren, uit het huismodel (vijf minuten onthouden); anders de vaste instelling."""
+        fallback = self.planner.s.return_preheat_h
+        c = self._lead_cache
+        if c is not None and now - c[0] < 300 and abs(c[1] - ret) < 900:
+            return c[2]
+        lead = None
+        try:
+            targets = {}
+            for cfg in self.room_cfgs:
+                if self.rooms_ctl.mode.get(cfg.key, "heat") == "off":
+                    continue
+                targets[cfg.key] = self._room_target(cfg.key, cfg, ret, True, False, probe=True)[0]
+            h = self.v4.preheat_hours(targets, now)
+            if h is not None:
+                lead = min(max(h + 0.25, 0.5), max(fallback, 4.0))
+        except Exception as err:  # noqa: BLE001 - opwarmtijd mag de regeling nooit stoppen
+            _LOGGER.debug("Opwarmtijd uit huismodel mislukt: %s", err)
+        if lead is None:
+            lead = fallback
+        self._lead_cache = (now, ret, lead)
+        return lead
+
+    def arrival_state(self) -> str:
+        r = self._ret
+        if r is None:
+            return "thuis" if (self._home() or self._anyone_home()) else "onbekend"
+        return time.strftime("%H:%M", time.localtime(r["t"]))
+
+    def arrival_attrs(self) -> dict:
+        r, now = self._ret, time.time()
+        names = {p: ((st := self.hass.states.get(p)) and st.attributes.get("friendly_name")) or p for p in self._persons}
+        out = {"thuiskomsten_per_dag": self.arrivals.summary(),
+               "geleerde_thuiskomsten": len(self.arrivals.rec),
+               "afstand": {names.get(p, p): v for p, v in self.approach.summary(now).items()}}
+        if r is not None:
+            out.update({"bron": r["bron"], "uitleg": r["why"], "opwarmen_uur": round(r["lead"], 2),
+                        "opwarmen_vanaf": time.strftime("%H:%M", time.localtime(r["t"] - r["lead"] * 3600))})
+        return out
+
     async def async_set_kids_away(self, on: bool) -> None:
         self.kids_away = on
         self._last_room = 0.0                       # meteen nieuwe kamerdoelen
@@ -1085,13 +1178,15 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         if cfg.away_day is not None:
             away = 0.0                                    # vaste afwezig-temperatuur: dure stroom mag er nog af (tot min=)
         ret_why = ""
-        ret = None if home or kids_away or occ_away else self._return_ts()
-        if ret is not None and now < ret + 3600:
-            if now >= ret - p.s.return_preheat_h * 3600:
-                home, ret_why = True, " (opwarmen voor thuiskomst " + time.strftime("%H:%M", time.localtime(ret)) + ")"
+        ri = None if home or kids_away or occ_away else self._ret
+        if ri is not None and now < ri["t"] + 3600:
+            start = ri["t"] - ri["lead"] * 3600
+            if now >= start:
+                home, ret_why = True, f" (opwarmen voor thuiskomst: {ri['why']})"
             else:
-                away += p.s.away_long_extra
-                ret_why = " (lang weg tot " + time.strftime("%H:%M", time.localtime(ret)) + ")"
+                if ri["bron"] == "handmatig":
+                    away += p.s.away_long_extra
+                ret_why = f" ({ri['why']}; opwarmen vanaf {time.strftime('%H:%M', time.localtime(start))})"
         down = p.s.band_down if cfg.price_down is None else cfg.price_down
         off = p.offset if self._plan_active() and not probe else (probe_offset or 0.0)
         off = max(off, -down)                            # duur: per kamer begrensd
@@ -1148,6 +1243,11 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         jobs: list[tuple] = []
         fans_ok: set[str] = set()
         ctl.set_defrost(bool(v.get("defrost")) if v else False, now)
+        try:
+            self._ret = self._return_info(now)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Thuiskomst bepalen mislukt: %s", err)
+            self._ret = None
         for cfg in self.room_cfgs:
             key, rs = cfg.key, ctl.state[cfg.key]
             trv = self.hass.states.get(cfg.trv)
