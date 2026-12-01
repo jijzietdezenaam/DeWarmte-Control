@@ -10,6 +10,10 @@ Per kamer één of meer aan/uit-sensoren met een soort:
 Buiten het (geleerde) slaapvenster en zonder actuele detectie is de kamer 'niet bezet': dan geldt het
 afwezig-doel van die kamer. Het slaapvenster begint `lead_h` uur eerder, zodat de kamer op tijd warm is.
 Zolang er te weinig nachten geleerd zijn, telt de kamer als bezet (zoals vóór V4).
+
+Vaste slaaptijden (`slaap=20:00-07:00,13:00-15:00`, optioneel `slaap_weekend=…`) gaan vóór het geleerde
+ritme: handig als een camera 's nachts niets ziet. Een lange slaap (≥ 4 uur) warmt `lead_h` uur vooraf op,
+een dutje een half uur. Een camera of bedsensor erbij houdt de kamer daarnaast live bezet.
 """
 from __future__ import annotations
 
@@ -19,6 +23,8 @@ from dataclasses import dataclass
 HOLD_CAMERA_S = 1800          # na de laatste persoonsdetectie nog 30 min bezet
 MIN_NIGHTS = 5                # zoveel geleerde nachten nodig voordat het slaapvenster telt
 KEEP_NIGHTS = 14
+NAP_LEAD_H = 0.5              # dutje: zoveel uur vooraf opwarmen
+LONG_SLEEP_H = 4.0            # kortere vaste slaap telt als dutje
 EVENING = (17.0, 26.0)        # bedtijd zoeken tussen 17:00 en 02:00 (uren > 24 = na middernacht)
 MORNING = (4.0, 12.0)         # opstaan zoeken tussen 04:00 en 12:00
 
@@ -26,8 +32,10 @@ MORNING = (4.0, 12.0)         # opstaan zoeken tussen 04:00 en 12:00
 @dataclass
 class OccCfg:
     key: str
-    kind: str                 # "bed" of "camera"
+    kind: str                 # "bed", "camera" of "vast" (alleen vaste slaaptijden)
     entities: list[str]
+    fixed: list[tuple[float, float]] | None = None       # vaste slaaptijden (van, tot) in uren
+    fixed_we: list[tuple[float, float]] | None = None    # idem in het weekend (anders `fixed`)
 
 
 def _hours(ts: float) -> float:
@@ -43,6 +51,14 @@ def _night_key(ts: float) -> str:
 def _weekend(night: str) -> bool:
     """Weekendnacht: vrijdag- en zaterdagavond (de ochtend erna is vrij)."""
     return time.strptime(night, "%Y-%m-%d").tm_wday in (4, 5)
+
+
+def _day_weekend(ts: float) -> bool:
+    return time.localtime(ts).tm_wday >= 5
+
+
+def _span(a: float, b: float) -> float:
+    return (b - a) % 24 or 24.0
 
 
 def _median(xs: list[float]) -> float | None:
@@ -119,6 +135,8 @@ class Occupancy:
             if cfg.kind == "camera" and ts - self.last_on.get(key, 0) < HOLD_CAMERA_S:
                 return True, "bezet (camera, net nog gezien)"
         h = _hours(ts)
+        if cfg.fixed:
+            return self._fixed(cfg, ts, h)
         night = _night_key(ts)
         win = self.window(key, _weekend(night))
         if win is None:
@@ -130,6 +148,25 @@ class Occupancy:
             return True, f"slaaptijd {_fmt(bed)}–{_fmt(up)}"
         return False, f"niet bezet (slaaptijd {_fmt(bed)}–{_fmt(up)})"
 
+    def _fixed(self, cfg: OccCfg, ts: float, h: float) -> tuple[bool, str]:
+        """Vaste slaaptijden; een venster over middernacht hoort bij de dag waarop het begint."""
+        def wins(t):
+            return (cfg.fixed_we or cfg.fixed) if _day_weekend(t) else cfg.fixed
+        today, yesterday = wins(ts), wins(ts - 86400)
+        for a, b in today:
+            lead = self.lead_h if _span(a, b) >= LONG_SLEEP_H else NAP_LEAD_H
+            start = a - lead
+            if a < b:                                   # binnen één dag (dutje of ochtend)
+                if start <= h < b:
+                    return True, f"slaaptijd {_fmt(a)}–{_fmt(b)}"
+            elif h >= start or (start < 0 and h >= start + 24):
+                return True, f"slaaptijd {_fmt(a)}–{_fmt(b)}"
+        for a, b in yesterday:
+            if a > b and h < b:                          # staart van de nacht van gisteren
+                return True, f"slaaptijd {_fmt(a)}–{_fmt(b)}"
+        txt = ", ".join(f"{_fmt(a)}–{_fmt(b)}" for a, b in today)
+        return False, f"niet bezet (slaaptijd {txt})"
+
     def summary(self) -> dict:
         out = {}
         for key, cfg in self.cfgs.items():
@@ -140,6 +177,11 @@ class Occupancy:
                         "werkdag": None if wd is None else f"{_fmt(wd[0])}–{_fmt(wd[1])}",
                         "weekend": None if we is None else f"{_fmt(we[0])}–{_fmt(we[1])}",
                         "nu_gezien": bool(self.on_now.get(key))}
+            if cfg.fixed:
+                out[key]["vaste_slaaptijden"] = ", ".join(f"{_fmt(a)}–{_fmt(b)}" for a, b in cfg.fixed)
+                if cfg.fixed_we:
+                    out[key]["vaste_slaaptijden_weekend"] = ", ".join(
+                        f"{_fmt(a)}–{_fmt(b)}" for a, b in cfg.fixed_we)
         return out
 
 
@@ -148,19 +190,44 @@ def _fmt(h: float) -> str:
     return f"{int(h):02d}:{int(round((h % 1) * 60)) % 60:02d}"
 
 
+def _times(val: str) -> list[tuple[float, float]]:
+    out = []
+    for part in val.split(","):
+        a, _, b = part.strip().partition("-")
+        try:
+            ha, ma = (a.strip().replace(".", ":").split(":") + ["0"])[:2]
+            hb, mb = (b.strip().replace(".", ":").split(":") + ["0"])[:2]
+            x, y = int(ha) + int(ma) / 60, int(hb) + int(mb) / 60
+        except ValueError:
+            continue
+        if 0 <= x < 24 and 0 <= y <= 24 and x != y:
+            out.append((x, y % 24))
+    return out
+
+
 def parse(text: str | None) -> list[OccCfg]:
-    """Uit de kamerinstelling: `bezet=bed:binary_sensor.a,binary_sensor.b` of `bezet=camera:binary_sensor.c`."""
+    """Uit de kamerinstelling: `bezet=bed:binary_sensor.a,binary_sensor.b`, `bezet=camera:binary_sensor.c`
+    en/of `slaap=20:00-07:00,13:00-15:00` (optioneel `slaap_weekend=…`)."""
     out: list[OccCfg] = []
     for line in (text or "").replace(";", "\n").splitlines():
         p = [x.strip() for x in line.split("|")]
         if len(p) < 8 or not p[0].startswith("climate."):
             continue
+        kind, ents, fixed, fixed_we = None, [], None, None
         for extra in p[8:]:
             key, _, val = extra.partition("=")
-            if key.strip().lower() in ("bezet", "occupancy") and val:
-                kind, _, ents = val.partition(":")
-                kind = kind.strip().lower()
-                if kind not in ("bed", "camera") or not ents.strip():
-                    continue
-                out.append(OccCfg(p[0], kind, [e.strip() for e in ents.split(",") if e.strip()]))
+            key = key.strip().lower()
+            if key in ("bezet", "occupancy") and val:
+                k, _, e = val.partition(":")
+                k = k.strip().lower()
+                if k in ("bed", "camera") and e.strip():
+                    kind, ents = k, [x.strip() for x in e.split(",") if x.strip()]
+            elif key in ("slaap", "sleep") and val:
+                fixed = _times(val) or None
+            elif key in ("slaap_weekend", "sleep_weekend") and val:
+                fixed_we = _times(val) or None
+        if kind is None and fixed:
+            kind = "vast"
+        if kind is not None:
+            out.append(OccCfg(p[0], kind, ents, fixed, fixed_we if fixed else None))
     return out

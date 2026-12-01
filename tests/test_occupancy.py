@@ -62,3 +62,30 @@ def test_not_enough_nights_counts_as_occupied():
     assert ok and "leren" in why
     st = O.Occupancy([O.OccCfg("g", "bed", ["b"])], occ.export())
     assert st.nights == occ.nights
+
+
+def test_fixed_sleep_times_with_nap_and_camera():
+    cfgs = O.parse("climate.k | Klein | s | t | o | c | 18,5 | 18,5 | kind | bezet=camera:binary_sensor.cam"
+                   " | slaap=20:00-07:00,13:00-15:00\n"
+                   "climate.f | Finn | s | t | o | c | 18,5 | 18,5 | slaap=20:00-07:00 | slaap_weekend=20:30-08:00")
+    k, f = cfgs
+    assert k.kind == "camera" and k.fixed == [(20.0, 7.0), (13.0, 15.0)]
+    assert f.kind == "vast" and f.entities == [] and f.fixed_we == [(20.5, 8.0)]
+    occ = O.Occupancy(cfgs, lead_h=1.5)
+    occ.set_now("climate.k", False, at(0, 0))
+    occ.last_on["climate.k"] = 0
+    assert occ.occupied("climate.k", at(1, 6, 30))[0] is True        # nacht
+    assert occ.occupied("climate.k", at(1, 8, 0))[0] is False        # ochtend: leeg
+    assert occ.occupied("climate.k", at(1, 12, 15))[0] is False      # vóór dutje-opwarmen
+    assert occ.occupied("climate.k", at(1, 12, 40))[0] is True       # 30 min vooraf
+    assert occ.occupied("climate.k", at(1, 16, 0))[0] is False
+    ok, why = occ.occupied("climate.k", at(1, 18, 45))
+    assert ok and "20:00" in why                                       # 1,5 u voor bedtijd
+    occ.set_now("climate.k", True, at(1, 10))
+    assert occ.occupied("climate.k", at(1, 10))[0] is True            # camera ziet iemand
+    # Finn: weekend later op; zaterdagochtend hoort bij vrijdagavond (werkdagtijden), zondagochtend bij zaterdag
+    assert occ.occupied("climate.f", at(5, 7, 30))[0] is False        # za 07:30 (vrijdagnacht tot 07:00)
+    assert occ.occupied("climate.f", at(6, 7, 30))[0] is True         # zo 07:30 (zaterdagnacht tot 08:00)
+    assert occ.occupied("climate.f", at(5, 18, 45))[0] is False       # za: opwarmen pas vanaf 19:00
+    assert occ.occupied("climate.f", at(5, 19, 5), live=False)[0] is True
+    assert "vaste_slaaptijden" in occ.summary()["climate.f"]

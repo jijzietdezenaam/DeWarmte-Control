@@ -64,6 +64,8 @@ def parse_room_config(text: str | None) -> list[RoomCfg]:
     `afwezig=K` (zoveel lager als niemand thuis is) of `afwezig=DAG/NACHT` (vaste temperaturen als niemand thuis is), `min=T` (absoluut minimum), `duur=K` (max. zoveel lager bij dure stroom) en
     `koud=DAG/NACHT@BUITEN` (ander dag/nachtdoel als het buiten op of onder BUITEN °C is) en `kind`
     (kinderkamer: gaat naar afwezig zolang de schakelaar 'Kinderen afwezig' aan staat).
+    Bezetting (V4, zie occupancy.py): `bezet=bed:…`/`bezet=camera:…` en vaste slaaptijden
+    `slaap=20:00-07:00,13:00-15:00` (optioneel `slaap_weekend=…`).
     """
     out: list[RoomCfg] = []
     for line in (text or "").replace(";", "\n").splitlines():
