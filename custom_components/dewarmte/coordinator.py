@@ -17,6 +17,7 @@ from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
+from .v4 import V4
 from . import registers as R
 from .bus import ModbusBus, ModbusError, ModbusTimeout, read_registers
 from .const import (CONF_CAPPED, CONF_ROOM_CFG, CONF_COLD_EXCLUDE, CONF_DOWN_TOPIC, CONF_NOTIFY, CONF_OUTDOOR, CONF_PRESENCE, CONF_RETURN, CONF_PRICE_SERVICE, CONF_SCHEDULES, CONF_PRICE, CONF_PRICE_LEVEL, CONF_ROOMS, CONF_TRV_ROOMS,
@@ -113,6 +114,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         self._room_offset: dict[str, float] = {}   # werkelijke prijs-offset per kamer (na begrenzing)
         self._room_task = None
         self.cop = CopStats()
+        self.v4 = V4(self)
 
     # ------------------------------------------------------------ levenscyclus
     async def async_setup(self) -> None:
@@ -131,6 +133,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         self.rooms_ctl = RoomController(self.room_cfgs, stored.get("rooms"), no_window=self.trv_rooms)
         self.cop = CopStats(stored.get("cop"))
         self.room_control = bool(stored.get("room_control", False)) and bool(self.room_cfgs)
+        self.v4 = V4(self)
+        await self.v4.async_setup()
         self._unsub = await mqtt.async_subscribe(
             self.hass, self.cfg[CONF_UP_TOPIC], self._on_message, 0, encoding=None)
         self._unsub_time = async_track_time_change(self.hass, self._on_hour, minute=0, second=15)
@@ -181,6 +185,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
                 unsub()
         self._unsub = self._unsub_time = self._unsub_week = None
         await self._store.async_save(self._state())
+        await self.v4._store.async_save(self.v4._export())
         await super().async_shutdown()
 
     @callback
@@ -1016,14 +1021,17 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         st = self.hass.states.get(entity_id) if entity_id else None
         return None if st is None else _f(st.state)
 
-    def _room_target(self, key: str, cfg, now: float, home: bool, vac: bool) -> tuple[float | None, str]:
+    def _room_target(self, key: str, cfg, now: float, home: bool, vac: bool,
+                     probe: bool = False) -> tuple[float | None, str]:
+        """probe=True: doel voor een (toekomstig) tijdstip uitrekenen zonder prijs-offset en zonder iets te
+        onthouden of te wissen (voor het V4-plan)."""
         p = self.planner
         if vac:
             return p.s.vacation_room, "vakantiemodus"
         man = self.rooms_ctl.manual.get(key)
         if man and now < man[1]:
             return man[0], "handmatig tot " + time.strftime("%H:%M", time.localtime(man[1]))
-        if man:
+        if man and not probe:
             self.rooms_ctl.manual.pop(key, None)
         away = p.s.away_drop if cfg.away is None else cfg.away
         if cfg.away_day is not None:
@@ -1037,14 +1045,15 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
                 away += p.s.away_long_extra
                 ret_why = " (lang weg tot " + time.strftime("%H:%M", time.localtime(ret)) + ")"
         down = p.s.band_down if cfg.price_down is None else cfg.price_down
-        off = p.offset if self._plan_active() else 0.0
+        off = p.offset if self._plan_active() and not probe else 0.0
         off = max(off, -down)                            # duur: per kamer begrensd
         if not home and off < 0:
             off = min(0.0, off + away)                   # afwezig en duur stapelen niet: de grootste telt
-        self._room_offset[key] = off
+        if not probe:
+            self._room_offset[key] = off
         day, night = cfg.day, cfg.night
         if cfg.cold_below is not None:
-            to = self._outdoor(self._last_values) if self._last_values else None
+            to = self._outdoor(self._last_values) if self._last_values and not probe else None
             if to is not None:
                 if to <= cfg.cold_below:
                     self._cold_rooms.add(key)
@@ -1059,7 +1068,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         presets = {"comfort_temp": day, "eco_temp": night,
                    "comfort_away_temp": a_day, "eco_away_temp": a_night}
         target, why = p.room_target(key, presets, home, now, None, offset=off, band_down=down,
-                                    cold=key in self._cold_rooms)
+                                    cold=key in self._cold_rooms, probe=probe)
         if key in self._cold_rooms:
             why = f"{why} (koud buiten: {day:g}/{night:g})"
         if cfg.floor is not None and target is not None and target < cfg.floor:
@@ -1199,6 +1208,11 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             _LOGGER.warning("Servicemodus automatisch UIT")
         self.report.sample(values, decision)
         self.cop.update(values, bool(values.get("defrost")))
+        try:
+            self.v4.feed(values, decision)
+            await self.v4.async_tick()
+        except Exception:  # noqa: BLE001 - V4 (meekijken) mag de regeling nooit stoppen
+            _LOGGER.exception("V4: fout in meetpunt/planning (regeling gaat door)")
         self.report.sample_rooms(self.room_info if self.room_control else
                                  {r["id"]: r for r in self._room_rows()})
         self._last_values, self._last_decision = values, decision

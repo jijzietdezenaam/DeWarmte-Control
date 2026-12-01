@@ -279,7 +279,9 @@ class PricePlanner:
 
     def room_target(self, room: str, presets: dict, home: bool, wall: float,
                     current_target: float | None, offset: float | None = None,
-                    band_down: float | None = None, cold: bool = False) -> tuple[float | None, str]:
+                    band_down: float | None = None, cold: bool = False,
+                    probe: bool = False) -> tuple[float | None, str]:
+        """probe=True: alleen uitrekenen (bijv. voor een toekomstig uur), niets onthouden of wissen."""
         s = self.s
         off = self.offset if offset is None else offset
         down = s.band_down if band_down is None else band_down
@@ -289,18 +291,19 @@ class PricePlanner:
             return None, "geen preset-temperaturen"
         warm = self.warm_period(room, wall, cold) if home else None
         capped = room in self.capped
-        if capped and current_target is not None and current_target > s.room_max + 0.05:
-            self.override_until.pop(room, None)          # boven het maximum: ook handmatig niet toestaan
-            self.last_written.pop(room, None)
-        # handmatige wijziging respecteren
-        last = self.last_written.get(room)
-        if last and current_target is not None and abs(current_target - last[0]) > 0.05 and wall - last[1] > 120:
-            until = min(self._next_boundary(wall, room), wall + s.override_max_h * 3600)
-            self.override_until.setdefault(room, until)
-        if room in self.override_until:
-            if wall < self.override_until[room]:
-                return None, "handmatig aangepast: tijdelijk niet sturen"
-            self.override_until.pop(room, None)
+        if not probe:
+            if capped and current_target is not None and current_target > s.room_max + 0.05:
+                self.override_until.pop(room, None)          # boven het maximum: ook handmatig niet toestaan
+                self.last_written.pop(room, None)
+            # handmatige wijziging respecteren
+            last = self.last_written.get(room)
+            if last and current_target is not None and abs(current_target - last[0]) > 0.05 and wall - last[1] > 120:
+                until = min(self._next_boundary(wall, room), wall + s.override_max_h * 3600)
+                self.override_until.setdefault(room, until)
+            if room in self.override_until:
+                if wall < self.override_until[room]:
+                    return None, "handmatig aangepast: tijdelijk niet sturen"
+                self.override_until.pop(room, None)
         label = f"{'nacht (eco)' if night else 'dag (comfort)'}{'' if home else ', afwezig'}"
         if warm is not None:
             base, label = warm, "warme periode"

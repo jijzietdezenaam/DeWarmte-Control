@@ -28,7 +28,9 @@ RAW_ENABLED = frozenset({"r1_33", "r1_34", "r2_5", "r2_50", "r2_51", "r2_58", "r
 UNRECORDED = frozenset({
     "acties", "tekst", "problemen", "planning", "kamers", "afkoelsnelheid", "prijsrang_nu", "prijs_nu", "reden",
     "wijzigingen", "blokkades", "opmerkingen", "kamertekort_gefilterd", "geleerd", "laatste", "voorbereiding",
-    "volgend_tapmoment", "actief", "looptijden_min", "1", "2", "5", "7", "14", "16"})
+    "volgend_tapmoment", "actief", "looptijden_min", "1", "2", "5", "7", "14", "16",
+    "uren", "uitleg", "verwachting", "per_dag", "gemeten", "voorbeeld", "gemiddelde_7_dagen",
+    "weersverwachting_afwijking", "betrouwbaarheid", "status", "berekend"})
 
 T, M = SensorDeviceClass.TEMPERATURE, SensorStateClass.MEASUREMENT
 C = UnitOfTemperature.CELSIUS
@@ -160,6 +162,27 @@ EXTRA: tuple[DWSensor, ...] = (
 )
 
 
+V4_SENSORS: tuple[DWSensor, ...] = (
+    DWSensor(key="v4_plan", name="Plan komende 24 uur", icon="mdi:calendar-clock",
+             value_fn=lambda d: d["c"].v4.plan_state(), attrs_fn=lambda d: d["c"].v4.plan_attrs()),
+    DWSensor(key="v4_accuracy", name="Voorspelfout 4 uur", icon="mdi:target", state_class=M,
+             native_unit_of_measurement="K", value_fn=lambda d: d["c"].v4.accuracy_state(),
+             attrs_fn=lambda d: d["c"].v4.accuracy_attrs()),
+    DWSensor(key="v4_cop", name="Verwachte COP nu", icon="mdi:speedometer", state_class=M,
+             value_fn=lambda d: d["c"].v4.cop_state(), attrs_fn=lambda d: d["c"].v4.cop_attrs()),
+    DWSensor(key="v4_model", name="Huismodel", icon="mdi:home-thermometer-outline",
+             value_fn=lambda d: d["c"].v4.status[:255], attrs_fn=lambda d: d["c"].v4.model_attrs()),
+)
+
+
+def _room_fc(key):
+    return lambda d: d["c"].v4.room_forecast(key)
+
+
+def _room_fc_attrs(key):
+    return lambda d: d["c"].v4.room_forecast_attrs(key)
+
+
 def _cop_value(src, period):
     return lambda d: d["c"].cop.value(src, period)
 
@@ -176,7 +199,13 @@ COP_SENSORS: tuple[DWSensor, ...] = tuple(
 
 async def async_setup_entry(hass, entry, async_add_entities):
     coordinator = hass.data[DOMAIN][entry.entry_id]
-    entities: list = [DWSensorEntity(coordinator, entry, desc) for desc in SENSORS + EXTRA + COP_SENSORS]
+    entities: list = [DWSensorEntity(coordinator, entry, desc) for desc in SENSORS + EXTRA + COP_SENSORS + V4_SENSORS]
+    for cfg in coordinator.room_cfgs:
+        slug = cfg.key.split(".", 1)[-1]
+        entities.append(DWSensorEntity(coordinator, entry, DWSensor(
+            key=f"v4_fc_{slug}", name=f"{cfg.name} over 4 uur (verwacht)", icon="mdi:thermometer-chevron-up",
+            device_class=T, state_class=M, native_unit_of_measurement=C,
+            value_fn=_room_fc(cfg.key), attrs_fn=_room_fc_attrs(cfg.key))))
     entities += [DWRawSensor(coordinator, entry, r) for r in RAW if r.bit is None or isinstance(r.bit, str)]
     async_add_entities(entities)
 

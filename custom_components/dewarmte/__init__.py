@@ -59,7 +59,8 @@ async def _write_dashboard(hass: HomeAssistant, entry: ConfigEntry) -> None:
              if e in own else e for e in cfg.get(CONF_ROOMS, [])]
     rooms += [reg.async_get_entity_id("climate", DOMAIN, f"{entry.entry_id}_room_{k.split('.', 1)[-1]}") or k
               for k in own if k not in cfg.get(CONF_ROOMS, [])]
-    content = dashboard.build(resolve, rooms, cfg.get(CONF_PRICE))
+    v4_rooms = [(c.name, c.sensor, resolve("sensor", f"v4_fc_{c.key.split('.', 1)[-1]}")) for c in own.values()]
+    content = dashboard.build(resolve, rooms, cfg.get(CONF_PRICE), v4_rooms)
     www, out = hass.config.path("www", "dewarmte"), hass.config.path("dewarmte", "dashboard.yaml")
 
     def _write() -> None:

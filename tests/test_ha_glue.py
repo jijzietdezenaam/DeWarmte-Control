@@ -42,6 +42,8 @@ class CE:
     def __init__(s, coordinator): s.coordinator = coordinator
 mod("homeassistant.helpers.update_coordinator", DataUpdateCoordinator=DUC, CoordinatorEntity=CE)
 mod("homeassistant.helpers.entity", DeviceInfo=dict)
+mod("homeassistant.helpers.entity_registry", async_get=lambda hass: None)
+sys.modules["homeassistant.helpers"].entity_registry = sys.modules["homeassistant.helpers.entity_registry"]
 notes = []
 mod("homeassistant.components.persistent_notification", async_create=lambda hass, msg, title=None, notification_id=None: notes.append((notification_id, title, msg)))
 sys.modules["homeassistant.components"].persistent_notification = sys.modules["homeassistant.components.persistent_notification"]
@@ -108,7 +110,7 @@ class Hass:
     def async_create_task(s, coro, name=None):
         assert asyncio.iscoroutine(coro), coro            # zoals HA: alleen coroutines
         return asyncio.ensure_future(coro)
-    states = States(); config = types.SimpleNamespace(path=lambda p: "/tmp/dw_obs_test")
+    states = States(); config = types.SimpleNamespace(path=lambda p: "/tmp/dw_obs_test", latitude=52.16, longitude=6.41)
     def async_add_executor_job(s, f, *a):
         fut = asyncio.get_running_loop().create_future(); fut.set_result(f(*a)); return fut
     class services:
@@ -425,8 +427,57 @@ async def main():
     assert any("MAC_NO_ACK" in x for x in probs) and any("TRV Finn" in x for x in probs), probs
     print("PASS uurrapport:", probs)
 
+
+    # ---- V4 (meekijken): meetpunten, plan met weersverwachting, sensoren
+    import math as _m
+    v4m = load("v4"); hm = load("house")
+    Hass.config.latitude, Hass.config.longitude = 52.16, 6.41
+    h.states.d["weather.forecast_home"] = St("cloudy", cloud_coverage=60, wind_speed=12)
+    _orig_call = Hass.services.async_call
+    async def _call(domain, svc, data, blocking=False, return_response=False):
+        if (domain, svc) == ("weather", "get_forecasts"):
+            h0 = time.time() - time.time() % 3600
+            return {data["entity_id"]: {"forecast": [
+                {"datetime": datetime.fromtimestamp(h0 + i * 3600, timezone.utc).isoformat(),
+                 "temperature": 3 + 3 * _m.sin(i / 4), "wind_speed": 15, "cloud_coverage": 50} for i in range(48)]}}
+        return await _orig_call(domain, svc, data, blocking, return_response)
+    Hass.services.async_call = staticmethod(_call)
+    keys = [x.key for x in c.room_cfgs]
+    rows, t0 = [], time.time() - 3 * 86400
+    t0 -= t0 % 900
+    T = {k: 19.0 for k in keys}
+    for i in range(3 * 96):
+        on = (i % 16) < 6
+        r = {"t": t0 + i * 900, "to": 3.0, "sun": 0.0, "wind": 10.0, "q": 3.0 if on else 0.0, "p": 800 if on else 20,
+             "f": 40 if on else 0, "defrost": 0.0, "dhw": 0.0, "silent": 1.0}
+        if on:
+            r["ts"] = 32.0
+        for k in keys:
+            T[k] += (0.06 * (32 - T[k]) if on else 0) * 0.25 - 0.05 * (T[k] - 3) * 0.25
+            r["T_" + k], r["u_" + k] = round(T[k], 2), 1.0 if on else 0.0
+        rows.append(r)
+    c.v4.samples = hm.Samples(rows)
+    c.v4._backfilled = True
+    c.v4.params = {k: hm.fit_room(rows, k, keys, hm.RoomParams(), rows[-1]["t"]) for k in keys}
+    c.v4._last_fit_day = time.strftime("%Y-%m-%d")
+    for k in keys:
+        c.room_info.setdefault(k, {})["current"] = 19.0
+    await c.v4._async_plan()
+    assert c.v4.plan is not None, c.v4.status
+    pa = c.v4.plan_attrs()
+    assert pa["stuurt"] is False and len(pa["uren"]) >= 12 and "kWh" in pa["uitleg"], pa
+    assert c.v4.plan_state() in ("uit",) or c.v4.plan_state().endswith("°C")
+    for desc in sens.V4_SENSORS:
+        val = desc.value_fn({**data, "c": c}); desc.attrs_fn({**data, "c": c})
+        assert val is None or isinstance(val, (int, float, str)), (desc.key, val)
+    assert c.v4.room_forecast(keys[0]) is not None
+    ok, why = c.v4.reliable()
+    assert ok is False and "0 van 7" in why, why
+    c.v4.feed(v, d)                                     # meetpunt verzamelen mag niet falen
+    print("PASS V4 meekijken:", c.v4.plan_state(), "|", pa["uitleg"][:90])
+
     # ---- dashboard: elke verwijzing moet naar een echte entiteit wijzen
-    ids = {("sensor", d.key) for d in sens.SENSORS + sens.EXTRA + sens.COP_SENSORS} | {("binary_sensor", d.key) for d in binm.BINARIES}
+    ids = {("sensor", d.key) for d in sens.SENSORS + sens.EXTRA + sens.COP_SENSORS + sens.V4_SENSORS} | {("binary_sensor", d.key) for d in binm.BINARIES}
     ids |= {("sensor", x.key) for x in regs.RAW if not isinstance(x.bit, int)} | {("binary_sensor", x.key) for x in regs.RAW if isinstance(x.bit, int)}
     ids |= {("switch", "control"), ("switch", "service_mode"), ("switch", "plan"), ("switch", "vacation"), ("switch", "room_control"), ("datetime", "vacation_return"), ("button", "report_now"), ("button", "disinfect_start"), ("button", "disinfect_stop"), ("button", "week_now"), ("button", "vent_start"), ("button", "vent_stop")}
     ids |= {("number", f"n{k[0]}_{k[1]}") for k in load("writes").SERVICE}
@@ -438,7 +489,7 @@ async def main():
     assert not bad, bad
     text = yaml.safe_dump(board, allow_unicode=True, sort_keys=False)
     assert yaml.safe_load(text) == board
-    numbers = sum(len(cd["entities"]) for cd in board["views"][5]["cards"] if cd.get("type") == "entities")
+    numbers = sum(len(cd["entities"]) for cd in board["views"][6]["cards"] if cd.get("type") == "entities")
     assert numbers == len(load("writes").SERVICE), (numbers, len(load("writes").SERVICE))
     open("/tmp/dw_dashboard.yaml", "w").write(text)
     print("PASS service/desinfectie/dashboard:", len(board["views"]), "views,", numbers, "service-instellingen,",

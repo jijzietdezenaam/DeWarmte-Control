@@ -82,7 +82,8 @@ def _s(entity: str, name: str, minutes: int = 5, **kw) -> dict:
     return d
 
 
-def build(r: Resolve, rooms: list[str], price_entity: str | None = None) -> dict:
+def build(r: Resolve, rooms: list[str], price_entity: str | None = None,
+          v4_rooms: list[tuple[str, str, str]] | None = None) -> dict:
     s = lambda k: r("sensor", k)          # noqa: E731
     b = lambda k: r("binary_sensor", k)   # noqa: E731
 
@@ -285,4 +286,47 @@ def build(r: Resolve, rooms: list[str], price_entity: str | None = None) -> dict
         starts, alerts_md,
         _press(r("button", "week_now"), "Tussenstand weekrapport versturen", "mdi:calendar-week")]}
 
-    return {"title": "DeWarmte", "views": [overview, charts, rooms_view, dhw_view, week_view, service_view, diag_view]}
+    v4_view = _v4_view(r, v4_rooms or [])
+    return {"title": "DeWarmte", "views": [overview, charts, rooms_view, v4_view, dhw_view, week_view, service_view,
+                                           diag_view]}
+
+
+def _v4_view(r: Resolve, rooms: list[tuple[str, str, str]]) -> dict:
+    """V4 (meekijken): plan, voorspeld tegen werkelijk, nauwkeurigheid, COP-kaart en huismodel."""
+    plan, acc, cop, model = (r("sensor", k) for k in ("v4_plan", "v4_accuracy", "v4_cop", "v4_model"))
+    plan_md = {"type": "markdown", "title": "Plan komende 24 uur (meekijken, stuurt nog niet)",
+               "content": "{%% set a = states.%s.attributes %%}**{{ a.uitleg or a.status }}**\n\n"
+                          "{{ '✅' if a.betrouwbaar else '⏳' }} {{ a.betrouwbaarheid }}\n\n"
+                          "{%% if a.uren %%}| uur | aanvoer | buiten | kWh plan | kWh nu |\n|---|---|---|---|---|\n"
+                          "{%% for x in a.uren %%}| {{ x.tijd }} | {{ x.aanvoer ~ ' °C' if x.aanvoer else 'uit' }} | "
+                          "{{ x.buiten }} | {{ x.kwh }} | {{ x.kwh_huidig }} |\n{%% endfor %%}{%% endif %%}" % plan}
+    acc_md = {"type": "markdown", "title": "Hoe goed voorspelt het model?",
+              "content": "{%% set a = states.%s.attributes %%}{{ a.uitleg }}\n\n"
+                         "| dag | 1 u model | 1 u gelijk | 4 u model | 4 u gelijk | 12 u model | 12 u gelijk |\n"
+                         "|---|---|---|---|---|---|---|\n{%% for d in (a.per_dag or []) | reverse %%}| {{ d.datum[5:] }} "
+                         "{%% for l in ['1u','4u','12u'] %%}| {{ d[l].model if d[l] else '–' }} | "
+                         "{{ d[l].blijft_gelijk if d[l] else '–' }} {%% endfor %%}|\n{%% endfor %%}\n"
+                         "_Fout in K; 'gelijk' = de simpele gok dat de temperatuur gelijk blijft. Lager is beter._" % acc}
+    series = []
+    palette = ["#ff8c42", "#4cc9f0", "#90be6d", "#f9c74f", "#c77dff", "#f94144"]
+    for i, (name, actual, fc) in enumerate(rooms):
+        col = palette[i % len(palette)]
+        series.append(_s(actual, name, 15, color=col))
+        series.append(_s(fc, f"{name} (verwacht 4 u eerder)", 15, color=col, offset="+4h",
+                         stroke_dash=4, opacity=0.7))
+    vs_chart = _apex("Voorspeld (4 u eerder) tegen werkelijk", series, hours=48, height=300,
+                     yaxis=[{"decimals": 1, "apex_config": {"tickAmount": 5}}])
+    cop_md = {"type": "markdown", "title": "COP-kaart (gemeten)",
+              "content": "{%% set a = states.%s.attributes %%}Lager aanvoeren: **{{ a.per_graad_aanvoer_lager }}** per graad · "
+                         "warmer buiten: **{{ a.per_graad_buiten_warmer }}** per graad · stil: **{{ a.stil_tegen_normaal }}**\n\n"
+                         "| buiten | aanvoer | modus | uren | COP |\n|---|---|---|---|---|\n"
+                         "{%% for x in (a.gemeten or []) %%}| {{ x.buiten }} | {{ x.aanvoer }} | {{ x.modus }} | {{ x.uren }} | "
+                         "{{ x.cop }} |\n{%% endfor %%}" % cop}
+    model_md = {"type": "markdown", "title": "Huismodel per kamer",
+                "content": "{%% set a = states.%s.attributes %%}{{ states('%s') }} · {{ a.dagen_meetpunten }} dagen meetpunten\n\n"
+                           "| kamer | radiator | verlies buiten | andere kamers | zon | traagheid (u) | fout 4 u |\n"
+                           "|---|---|---|---|---|---|---|\n{%% for n, k in (a.kamers or {}).items() %%}| {{ n }} | "
+                           "{{ k.afgifte_radiator }} | {{ k.verlies_naar_buiten }} | {{ k.uitwisseling_andere_kamers }} | "
+                           "{{ k.zon }} | {{ k.traagheid_massa_uur }} | {{ k.fitfout_4u_K }} |\n{%% endfor %%}" % (model, model)}
+    return {"title": "Plan (V4)", "path": "plan", "icon": "mdi:calendar-clock",
+            "cards": [plan_md, vs_chart, acc_md, cop_md, model_md]}
