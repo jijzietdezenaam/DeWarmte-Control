@@ -48,7 +48,8 @@ notes = []
 mod("homeassistant.components.persistent_notification", async_create=lambda hass, msg, title=None, notification_id=None: notes.append((notification_id, title, msg)))
 sys.modules["homeassistant.components"].persistent_notification = sys.modules["homeassistant.components.persistent_notification"]
 timers = []
-mod("homeassistant.helpers.event", async_track_time_change=lambda hass, cb, **kw: timers.append((cb, kw)) or (lambda: None))
+mod("homeassistant.helpers.event", async_track_time_change=lambda hass, cb, **kw: timers.append((cb, kw)) or (lambda: None),
+    async_track_state_change_event=lambda hass, ents, cb: (lambda: None))
 mod("homeassistant.components.switch", SwitchEntity=_Base)
 mod("homeassistant.components.select", SelectEntity=_Base)
 mod("homeassistant.components.button", ButtonEntity=_Base)
@@ -404,6 +405,18 @@ async def main():
     swm = load("switch"); ksw = swm.KidsAwaySwitch(c, Entry())
     assert ksw.is_on
     await ksw.async_turn_off(); assert not c.kids_away and not ksw.is_on
+    # bezetting (punt 5): bedsensor, overdag niet bezet -> afwezig-doel van die kamer
+    occm = load("occupancy")
+    c.occ = occm.Occupancy([occm.OccCfg(abs_cfg.key, "bed", ["binary_sensor.bed"])], lead_h=1.5)
+    day0 = time.mktime(time.localtime()[:3] + (12, 0, 0, 0, 0, -1)) - 20 * 86400
+    for d_ in range(14):
+        c.occ.event(abs_cfg.key, day0 + d_ * 86400 + 10.5 * 3600, True)      # 22:30 in bed
+        c.occ.event(abs_cfg.key, day0 + (d_ + 1) * 86400 - 5.25 * 3600, False)  # 06:45 op
+    noon = time.mktime(time.localtime()[:3] + (14, 0, 0, 0, 0, -1))
+    t_noon, why_noon = c._room_target(abs_cfg.key, abs_cfg, noon, True, False, probe=True)
+    t_eve, why_eve = c._room_target(abs_cfg.key, abs_cfg, noon + 8 * 3600, True, False, probe=True)
+    assert "niet bezet" in why_noon and "slaaptijd 22:30" in why_eve and t_noon <= t_eve, (t_noon, why_noon, t_eve, why_eve)
+    c.occ = occm.Occupancy([])
     flo_cfg = dataclasses.replace(abs_cfg, floor=24.0)
     _tf = c._room_target(flo_cfg.key, flo_cfg, time.time(), False, False); assert _tf[0] == 24.0 and "minimum" in _tf[1], _tf
     # terugtijd: ver weg = extra lager, vlak voor terugkomst = thuisdoel (opwarmen)

@@ -54,6 +54,7 @@ class V4:
         self.fallback_why: str | None = None
         self.energy: list[dict] = []          # per dag: gemeten kWh en wat de huidige regeling (model) had gedaan
         self.objective = H.OBJ_EUR_KWH        # waarop het plan stuurt (punt 3)
+        self._occ_backfilled = False
 
     # ------------------------------------------------------------------ opslag
     @property
@@ -71,6 +72,7 @@ class V4:
         self._last_fit_day = st.get("last_fit_day")
         self._backfilled = bool(st.get("backfilled"))
         self.steer_on = bool(st.get("steer_on"))
+        self._occ_backfilled = bool(st.get("occ_backfilled"))
         self.objective = st.get("objective") if st.get("objective") in H.OBJECTIVES else H.OBJ_EUR_KWH
         self.energy = st.get("energy") or []
 
@@ -78,7 +80,8 @@ class V4:
         return {"samples": self.samples.export(), "params": {k: p.export() for k, p in self.params.items()},
                 "emitters": self.emitters, "cop": self.cop.export(), "fc": self.fc.export(),
                 "scores": self.scores[-60:], "last_fit_day": self._last_fit_day, "backfilled": self._backfilled,
-                "steer_on": self.steer_on, "energy": self.energy[-60:], "objective": self.objective}
+                "steer_on": self.steer_on, "energy": self.energy[-60:], "objective": self.objective,
+                "occ_backfilled": self._occ_backfilled}
 
     def save(self, delay: float = 30) -> None:
         self._store.async_delay_save(self._export, delay)
@@ -140,6 +143,11 @@ class V4:
             self._busy = True
             self._spawn(self._async_backfill(), "dewarmte_v4_backfill")
             return
+        if not self._occ_backfilled and self.c.occ.cfgs:
+            self._occ_backfilled = True
+            self._busy = True
+            self._spawn(self._async_occ_backfill(now - H.KEEP_S, now), "dewarmte_v4_bezetting")
+            return
         need_fit = (self._last_fit_day != day and (lt.tm_hour, lt.tm_min) >= (FIT_HOUR, FIT_MIN)) or \
             (not any(p.fitted_at for p in self.params.values()) and self.samples.days() >= 2)
         if need_fit:
@@ -189,6 +197,37 @@ class V4:
         self.status = f"geschiedenis geladen ({added} kwartieren)"
         # leren en eerlijk terugkijken op de geladen dagen (zoals elke nacht, maar dan in één keer)
         await self._async_fit(time.strftime("%Y-%m-%d"), walk_forward=True)
+
+    async def _async_occ_backfill(self, start: float, end: float) -> None:
+        """Bed- en camerageschiedenis naspelen, zodat het slaapritme meteen geleerd is."""
+        occ = self.c.occ
+        ents = [e for c in occ.cfgs.values() for e in c.entities]
+        if not ents or any(occ.nights.get(k) for k in occ.cfgs):
+            return
+        from datetime import timezone
+        from homeassistant.components.recorder import get_instance
+        from homeassistant.components.recorder.history import get_significant_states
+        t0 = datetime.fromtimestamp(start, timezone.utc)
+        t1 = datetime.fromtimestamp(end, timezone.utc)
+        hist = await get_instance(self.hass).async_add_executor_job(
+            lambda: get_significant_states(self.hass, t0, t1, ents, None, False, True, False, True))
+        events = []
+        for eid, states in (hist or {}).items():
+            prev = None
+            for st in states:
+                s = st.state if hasattr(st, "state") else st.get("state")
+                if s not in ("on", "off") or s == prev:
+                    continue
+                t = st.last_changed.timestamp() if hasattr(st, "last_changed") else \
+                    datetime.fromisoformat(st["last_changed"]).timestamp()
+                events.append((t, eid, s == "on"))
+                prev = s
+        for t, eid, on in sorted(events):
+            for key, cfg in occ.cfgs.items():
+                if eid in cfg.entities:
+                    occ.event(key, t, on)
+        _LOGGER.info("V4: %d bed/camera-gebeurtenissen nagespeeld", len(events))
+        self.save(5)
 
     async def _async_fit(self, day: str, walk_forward: bool = False) -> None:
         self.status = "leren"
@@ -533,4 +572,6 @@ class V4:
                 "zon": n["s"], "vaste_winst": n["d"], "koppeling_massa": n["km"], "traagheid_massa_uur": round(n["tau"], 1),
                 "radiator_kw_per_K": self.emitters.get(k), "fitfout_4u_K": p.fit_err,
                 "geleerd_op": None if not p.fitted_at else time.strftime("%d-%m %H:%M", time.localtime(p.fitted_at))}
-        return {"status": self.status, "dagen_meetpunten": round(self.samples.days(), 1), "kamers": out}
+        occ = {names.get(k, k): v for k, v in self.c.occ.summary().items()}
+        return {"status": self.status, "dagen_meetpunten": round(self.samples.days(), 1), "kamers": out,
+                "bezetting": occ}

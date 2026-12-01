@@ -13,11 +13,12 @@ from homeassistant.components import mqtt
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.components import persistent_notification
-from homeassistant.helpers.event import async_track_time_change
+from homeassistant.helpers.event import async_track_state_change_event, async_track_time_change
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .v4 import V4
+from .occupancy import Occupancy, parse as parse_occupancy
 from . import registers as R
 from .bus import ModbusBus, ModbusError, ModbusTimeout, read_registers
 from .const import (CONF_CAPPED, CONF_ROOM_CFG, CONF_COLD_EXCLUDE, CONF_DOWN_TOPIC, CONF_NOTIFY, CONF_OUTDOOR, CONF_PRESENCE, CONF_RETURN, CONF_PRICE_SERVICE, CONF_SCHEDULES, CONF_PRICE, CONF_PRICE_LEVEL, CONF_ROOMS, CONF_TRV_ROOMS,
@@ -83,6 +84,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         self.plan_enabled = True
         self.vacation_on = False             # vakantiemodus (handmatig)
         self.kids_away = False               # 'Kinderen afwezig' (alleen handmatig)
+        self.occ = Occupancy(parse_occupancy(self.cfg.get(CONF_ROOM_CFG)))
+        self._unsub_occ = None
         self.vacation_return: float | None = None   # epoch terugkomst; None = tot handmatig uit
         self._last_plan = 0.0
         self._last_price_fetch = 0.0
@@ -125,6 +128,12 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         self.plan_enabled = bool(stored.get("plan_enabled", True))
         self.vacation_on = bool(stored.get("vacation_on", False))
         self.kids_away = bool(stored.get("kids_away", False))
+        self.occ = Occupancy(parse_occupancy(self.cfg.get(CONF_ROOM_CFG)), stored.get("occ"),
+                             lead_h=float(self.cfg.get("occupancy_lead_h", 1.5)))
+        occ_ents = [e for c in self.occ.cfgs.values() for e in c.entities]
+        if occ_ents:
+            self._unsub_occ = async_track_state_change_event(self.hass, occ_ents, self._on_occ)
+            self._occ_refresh(time.time())
         self.vacation_return = stored.get("vacation_return")
         self.planner = PricePlanner(PlanSettings.from_dict(self.cfg), stored.get("planner"), self.cfg.get(CONF_SCHEDULES),
                                     self._capped_rooms())
@@ -182,7 +191,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         return len(found)
 
     async def async_shutdown(self) -> None:
-        for unsub in (self._unsub, self._unsub_time, self._unsub_week):
+        for unsub in (self._unsub, self._unsub_time, self._unsub_week, self._unsub_occ):
             if unsub:
                 unsub()
         self._unsub = self._unsub_time = self._unsub_week = None
@@ -202,6 +211,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         return {**self.engine.export_state(), "control_enabled": self.control_enabled,
                 "plan_enabled": self.plan_enabled, "planner": self.planner.export_state(),
                 "vacation_on": self.vacation_on, "vacation_return": self.vacation_return, "kids_away": self.kids_away,
+                "occ": self.occ.export(),
                 "cycles": self.cycles.export_state(), "dhw": self.dhw.export_state(),
                 "week": self.week.export_state(), "last_week": self.last_week,
                 "rooms": self.rooms_ctl.export_state(), "room_control": self.room_control,
@@ -752,6 +762,24 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         start = self.vacation_preheat_from()
         return self.vacation_on and (start is None or now < start)
 
+    # ------------------------------------------------------------ bezetting (V4 punt 5)
+    def _occ_refresh(self, now: float) -> None:
+        for key, cfg in self.occ.cfgs.items():
+            on = any((st := self.hass.states.get(e)) is not None and st.state == "on" for e in cfg.entities)
+            self.occ.set_now(key, on, now)
+
+    @callback
+    def _on_occ(self, event) -> None:
+        eid = event.data.get("entity_id")
+        new, old = event.data.get("new_state"), event.data.get("old_state")
+        if new is None or new.state not in ("on", "off") or (old is not None and old.state == new.state):
+            return
+        ts = new.last_changed.timestamp()
+        for key, cfg in self.occ.cfgs.items():
+            if eid in cfg.entities:
+                self.occ.event(key, ts, new.state == "on")
+        self._occ_refresh(ts)
+
     async def async_set_kids_away(self, on: bool) -> None:
         self.kids_away = on
         self._last_room = 0.0                       # meteen nieuwe kamerdoelen
@@ -1043,6 +1071,11 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         kids_away = bool(getattr(cfg, "kid", False) and self.kids_away)
         if kids_away:
             home = False                                  # kinderkamer: niemand thuis, ook geen thuiskomst-opwarmen
+        occ_away, occ_why = False, ""
+        if home and not vac and key in self.occ.cfgs:
+            occ_ok, occ_why = self.occ.occupied(key, now, live=not probe)
+            if not occ_ok:
+                home, occ_away = False, True              # kamer niet in gebruik: afwezig-doel van de kamer
         man = self.rooms_ctl.manual.get(key)
         if man and now < man[1]:
             return man[0], "handmatig tot " + time.strftime("%H:%M", time.localtime(man[1]))
@@ -1052,7 +1085,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         if cfg.away_day is not None:
             away = 0.0                                    # vaste afwezig-temperatuur: dure stroom mag er nog af (tot min=)
         ret_why = ""
-        ret = None if home or kids_away else self._return_ts()
+        ret = None if home or kids_away or occ_away else self._return_ts()
         if ret is not None and now < ret + 3600:
             if now >= ret - p.s.return_preheat_h * 3600:
                 home, ret_why = True, " (opwarmen voor thuiskomst " + time.strftime("%H:%M", time.localtime(ret)) + ")"
@@ -1090,6 +1123,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             target, why = cfg.floor, f"{why}, minimum {cfg.floor:g}"
         if kids_away:
             why = f"{why} (kinderen afwezig)"
+        elif occ_why:
+            why = f"{why} ({occ_why})"
         return target, why + ret_why
 
     async def _room_step(self, v: dict) -> None:
