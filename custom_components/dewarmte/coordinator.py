@@ -635,6 +635,12 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         vac = self.vacation_active(time.time())
         dhw_min = self.settings.vacation_dhw if vac else self.settings.dhw_floor
         problems = self.report.problems(self._last_values, self.control_enabled, starts, trv_down, dhw_min)
+        now_ = time.time()
+        for cfg in self.room_cfgs:
+            since = self.rooms_ctl.state[cfg.key].fan_down_since if cfg.fan else None
+            if self.room_control and since is not None and now_ - since >= 1800:
+                problems.append(f"Fans {cfg.name} onbereikbaar sinds "
+                                f"{time.strftime('%d-%m %H:%M', time.localtime(since))} (regeling rekent zonder fans)")
         if problems:
             text = "Problemen:\n" + "\n".join(f"  ⚠️ {p_}" for p_ in problems) + "\n\n" + text
         self.last_report = {"titel": title, "tekst": text, "problemen": problems, **data}
@@ -1264,6 +1270,9 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
                 rs.fan = 0.0
             if fan_ok:
                 fans_ok.add(cfg.key)
+            if cfg.fan:
+                rs.fan_known = fan_ok
+                rs.fan_down_since = None if fan_ok else (rs.fan_down_since or now)
             opening, closing = self._num(cfg.opening), self._num(cfg.closing)
             if not active:
                 # meekijken en leren met de kleppen die VTherm/de TRV zelf stuurt

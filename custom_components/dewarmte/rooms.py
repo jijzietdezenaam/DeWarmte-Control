@@ -203,6 +203,8 @@ class RoomState:
     u_want: float | None = None              # gewenste klep (voor dashboard)
     fan: float = 0.0                         # gecommandeerde fan 0..1
     fan_t: float = 0.0
+    fan_known: bool = True                   # False: fan-ESP onbereikbaar (fans draaien misschien op eigen noodregeling)
+    fan_down_since: float | None = None
     integ: float = 0.0                       # I-term (fractie klep)
     window_until: float = 0.0
     hist: deque = field(default_factory=lambda: deque(maxlen=12))       # (wall, tr) laatste ~15 min
@@ -305,6 +307,9 @@ class RoomController:
             return
         if rs.samples and wall - rs.samples[-1][0] > 900:
             rs.samples.clear()                                         # gat in de meting
+        if not rs.fan_known:
+            rs.samples.clear()                                         # fanstand onbekend: niet leren
+            return
         rs.samples.append((wall, tr, rs.u, rs.fan, ts, to, 1.0 if flowing else 0.0))
         if wall - rs.last_learn < 600:
             return
@@ -384,7 +389,9 @@ class RoomController:
             write = False          # na een herstart nog geen kamertemperatuur: klep niet blind op 50 % zetten
         # fan: alleen bij circulatie en klep echt open
         fan = 0.0
-        if cfg.fan and flowing and u >= 0.3 and self.mode.get(key) != "off" and wall >= rs.window_until:
+        # ontdooien: koud water door de radiator, dan geen koude lucht de kamer in blazen
+        if cfg.fan and flowing and not self.defrost_active and u >= 0.3 and self.mode.get(key) != "off" \
+                and wall >= rs.window_until:
             lift = _clip((u - 0.3) / 0.6, 0.0, 1.0)
             if tr is not None and target is not None and target - tr >= 0.3:
                 lift = 1.0

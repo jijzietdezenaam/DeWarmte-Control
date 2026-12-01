@@ -197,3 +197,22 @@ def test_parse_kid_token():
         "climate.k | Klein | s.t | c.t | n.o | n.c | 18,5 | 18,5 | afwezig=1 | kind\n"
         "climate.g | Groot | s.t | c.t | n.o | n.c | 18,5 | 18,5 | kind=nee")
     assert cfg[0].kid is True and cfg[0].away == 1.0 and cfg[1].kid is False
+
+
+def test_fans_off_in_defrost_and_no_learning_when_fan_unknown():
+    ctl = RoomController(cfgs())
+    k = "climate.woonkamer"
+    wall = 1_800_000_000.0
+    ctl.state[k].u, ctl.state[k].trv_ok = 0.8, True
+    d = ctl.decide(k, wall, 19.0, 20.5, 3.0, 35.0, True)
+    assert d["fan"] >= 0.2
+    ctl.wrote_fan(k, d["fan"], wall)
+    ctl.set_defrost(True, wall + 60)
+    d2 = ctl.decide(k, wall + 60, 19.0, 20.5, 3.0, 35.0, True)
+    assert d2["fan"] == 0.0 and d2["fan_write"]
+    ctl.set_defrost(False, wall + 400)
+    rs = ctl.state[k]
+    rs.fan_known = False
+    for i in range(10):
+        ctl.observe(k, wall + 1000 + i * 300, 19.0 + 0.05 * i, 3.0, 35.0, True)
+    assert len(rs.samples) == 0
