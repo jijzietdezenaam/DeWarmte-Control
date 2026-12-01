@@ -207,3 +207,25 @@ def test_odd_drops_are_skipped():
     assert i - 1 in bad and i in bad
     starts = H._starts(rows, "a", rows[0]["t"], rows[-1]["t"], 1, 16)
     assert all(not (s <= i <= s + 16) for s in starts)
+
+
+def test_euro_objective_moves_heat_to_cheap_hours():
+    """Zelfde weer, maar 's middags dure stroom: in de euro-stand wordt er minder in de dure uren gestookt."""
+    rows = synth()
+    params = {k: H.RoomParams(TRUE[k], 0.1, 1.0, 100) for k in ROOMS}
+    t0 = rows[-96]["t"]
+    hours = [{"t": t0 + h * 3600, "to": 3.0, "sun": 0.0} for h in range(24)]
+    prices = [0.45 if 8 <= h < 14 else 0.25 for h in range(24)]
+
+    def plan(obj):
+        pi = H.PlanInput(now=t0, rooms=ROOMS, names={k: k for k in ROOMS}, temps={k: 19.2 for k in ROOMS},
+                         tms={k: 19.2 for k in ROOMS}, params=params, emitters={"a": 0.1, "b": 0.1},
+                         targets=[{"a": 19.0, "b": 19.0}] * 24, hours=hours, curve=[33] * 24,
+                         prices=prices, co2=[300] * 24, objective=obj)
+        return H.make_plan(pi, H.CopMap())
+
+    kwh, eur = plan(H.OBJ_KWH), plan(H.OBJ_EUR_KWH)
+    dear_kwh = sum(kwh["plan"].el_h[h] for h in range(8, 14))
+    dear_eur = sum(eur["plan"].el_h[h] for h in range(8, 14))
+    assert eur["plan"].eur <= kwh["plan"].eur + 1e-6 and dear_eur <= dear_kwh + 1e-6
+    assert eur["plan"].viol == 0 and eur["plan"].co2_kg is not None

@@ -50,6 +50,7 @@ sys.modules["homeassistant.components"].persistent_notification = sys.modules["h
 timers = []
 mod("homeassistant.helpers.event", async_track_time_change=lambda hass, cb, **kw: timers.append((cb, kw)) or (lambda: None))
 mod("homeassistant.components.switch", SwitchEntity=_Base)
+mod("homeassistant.components.select", SelectEntity=_Base)
 mod("homeassistant.components.button", ButtonEntity=_Base)
 mod("homeassistant.components.number", NumberEntity=_Base, NumberMode=_E._C())
 class HAErr(Exception): pass
@@ -497,10 +498,22 @@ async def main():
     await c.v4.async_set_steer(False)
     print("PASS V4 sturen + vangnet:", why)
 
+    # ---- V4 punt 3: doel kiezen (kWh / euro / euro met kWh als scheidsrechter)
+    selm = load("select")
+    sel = selm.ObjectiveSelect(c, Entry())
+    assert sel.current_option == selm.LABELS["eur_kwh"]
+    await sel.async_select_option(selm.LABELS["kwh"])
+    assert c.v4.objective == "kwh" and c.v4._last_plan == 0.0
+    await c.v4._async_plan()
+    pa = c.v4.plan_attrs()
+    assert pa["doel"] == "zo min mogelijk kWh" and "eur_plan" in pa and all("prijs" in x for x in pa["uren"])
+    await sel.async_select_option(selm.LABELS["eur_kwh"])
+    print("PASS V4 doel:", pa["doel"], "| € plan", pa["eur_plan"], "| CO2", pa["co2_kg_plan"])
+
     # ---- dashboard: elke verwijzing moet naar een echte entiteit wijzen
     ids = {("sensor", d.key) for d in sens.SENSORS + sens.EXTRA + sens.COP_SENSORS + sens.V4_SENSORS} | {("binary_sensor", d.key) for d in binm.BINARIES}
     ids |= {("sensor", x.key) for x in regs.RAW if not isinstance(x.bit, int)} | {("binary_sensor", x.key) for x in regs.RAW if isinstance(x.bit, int)}
-    ids |= {("switch", "control"), ("switch", "service_mode"), ("switch", "plan"), ("switch", "vacation"), ("switch", "room_control"), ("switch", "v4_steer"), ("datetime", "vacation_return"), ("button", "report_now"), ("button", "disinfect_start"), ("button", "disinfect_stop"), ("button", "week_now"), ("button", "vent_start"), ("button", "vent_stop")}
+    ids |= {("switch", "control"), ("switch", "service_mode"), ("switch", "plan"), ("switch", "vacation"), ("switch", "room_control"), ("switch", "v4_steer"), ("select", "v4_objective"), ("datetime", "vacation_return"), ("button", "report_now"), ("button", "disinfect_start"), ("button", "disinfect_stop"), ("button", "week_now"), ("button", "vent_start"), ("button", "vent_stop")}
     ids |= {("number", f"n{k[0]}_{k[1]}") for k in load("writes").SERVICE}
     bad = []
     def resolve(platform, key):

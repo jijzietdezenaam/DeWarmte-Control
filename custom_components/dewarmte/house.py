@@ -524,6 +524,10 @@ class ForecastTracker:
 
 # ----------------------------------------------------------------------------------- plan
 CHARGE_HIGH = 1.0                             # in warme uren mogen kamers tot doel + 1 laden (buffer)
+OBJ_KWH, OBJ_EUR, OBJ_EUR_KWH = "kwh", "eur", "eur_kwh"
+OBJECTIVES = {OBJ_KWH: "zo min mogelijk kWh", OBJ_EUR: "zo goedkoop mogelijk",
+              OBJ_EUR_KWH: "goedkoopst, bij weinig verschil de zuinigste"}
+TIE_KWH = 0.03                                # eur_kwh: elke kWh telt 3 % van de gemiddelde prijs extra mee
 
 
 @dataclass
@@ -544,6 +548,9 @@ class PlanInput:
     caps: dict[str, float] = field(default_factory=dict)    # maximale kamertemperatuur (bijv. slaapkamers 19)
     soft: set[str] = field(default_factory=set)             # kamers met een minder betrouwbare sensor (TRV-sensor)
     above_curve: float = 2.0                                # aanvoer nooit meer dan zoveel boven de stooklijn
+    prices: list[float | None] = field(default_factory=list)    # €/kWh per uur (Tibber, incl. belasting)
+    co2: list[float | None] = field(default_factory=list)       # g CO₂/kWh per uur (schatting, alleen tonen)
+    objective: str = "eur_kwh"                              # waarop het plan stuurt
 
 
 @dataclass
@@ -555,6 +562,31 @@ class SimResult:
     heat_h: list[float]
     el_h: list[float]
     worst: dict[str, float]
+    eur: float | None = None
+    co2_kg: float | None = None
+
+
+def _money(pi: "PlanInput", el_h: list[float]) -> tuple[float | None, float | None]:
+    eur = co2 = None
+    if len(pi.prices) >= len(el_h) and all(p is not None for p in pi.prices[:len(el_h)]):
+        eur = round(sum(e * p for e, p in zip(el_h, pi.prices)), 3)
+    if len(pi.co2) >= len(el_h) and all(c is not None for c in pi.co2[:len(el_h)]):
+        co2 = round(sum(e * c for e, c in zip(el_h, pi.co2)) / 1000, 2)
+    return eur, co2
+
+
+def _priced(pi: "PlanInput") -> bool:
+    return bool(pi.prices) and len(pi.prices) >= len(pi.hours) and all(p is not None for p in pi.prices[:len(pi.hours)])
+
+
+def objective_value(pi: "PlanInput", r: "SimResult") -> float:
+    """Waarde die het plan minimaliseert (zonder comfortstraf). Zonder prijzen altijd kWh."""
+    if pi.objective == OBJ_KWH or r.eur is None:
+        return r.kwh_el
+    if pi.objective == OBJ_EUR:
+        return r.eur
+    avg = sum(pi.prices[:len(pi.hours)]) / len(pi.hours)
+    return r.eur + TIE_KWH * avg * r.kwh_el
 
 
 def simulate_plan(pi: PlanInput, cop: CopMap, supply: list[float | None], baseline: bool = False,
@@ -639,75 +671,103 @@ def simulate_plan(pi: PlanInput, cop: CopMap, supply: list[float | None], baseli
         el_h.append(round(el_hour, 3))
         kwh_th += q_hour
         kwh_el += el_hour
+    eur, co2 = _money(pi, el_h)
     return SimResult(round(kwh_el, 3), round(kwh_th, 3), round(viol, 3), out, heat_h, el_h,
-                     {k: round(v, 2) for k, v in worst.items()})
+                     {k: round(v, 2) for k, v in worst.items()}, eur, co2)
 
 
-def make_plan(pi: PlanInput, cop: CopMap, passes: int = 3, budget_s: float = 20.0) -> dict:
-    """Zoek per uur de aanvoertemperatuur (of uit) en het laadniveau met de minste kWh die de comforteisen haalt.
+def make_plan(pi: PlanInput, cop: CopMap, passes: int = 3, budget_s: float = 25.0) -> dict:
+    """Zoek per uur de aanvoertemperatuur (of uit) en het laadniveau die het doel (kWh of euro's) het laagst
+    maken en de comforteisen halen.
 
     1. Per uur: uit / lager / hoger / stooklijn, en laden tot doel + 0,5 of + 1.
-    2. Verschuiven: een koud uur uitzetten en in de uren ervóór (warmer, betere COP) meer laden."""
+    2. Verschuiven: een duur uur (koud = lage COP, of hoge prijs) uitzetten en eerder meer laden.
+    De zoektocht start vanuit een paar verschillende beginplannen en houdt het beste; zo blijft hij minder
+    snel steken in een plan dat alleen lokaal goed is."""
     n = len(pi.hours)
     t_start = time.monotonic()
     base = simulate_plan(pi, cop, [None] * n, baseline=True)
-    supply: list[float | None] = [round(pi.curve[j] * 2) / 2 if base.heat_h[j] > 0 else None for j in range(n)]
-    charge: list[float] = [CHARGE_K] * n
+    money = pi.objective != OBJ_KWH and _priced(pi)
+    unit = max(0.05, sum(pi.prices[:n]) / n) if money else 1.0       # comfortstraf in de eenheid van het doel
 
     def cost(sp, ch):
         r = simulate_plan(pi, cop, sp, charge=ch)
-        return r.kwh_el + 100 * r.viol, r
-
-    best_c, best_r = cost(supply, charge)
+        return objective_value(pi, r) + 100 * unit * r.viol, r
 
     def top(j):
         return min(pi.max_supply, pi.curve[j] + pi.above_curve)
 
-    def opts_for(j):
-        cur = supply[j]
-        centre = cur if cur is not None else pi.curve[j]
-        out = [(None, CHARGE_K)]
-        for d in (-4, -2, -1, 0, 1, 2, 4):
-            ts = _clip(round(centre + d), pi.min_supply, top(j))
-            for ch in (CHARGE_K, CHARGE_HIGH):
-                out.append((ts, ch))
-        out.append((_clip(round(pi.curve[j]), pi.min_supply, top(j)), CHARGE_K))
-        return list(dict.fromkeys(out))
+    def dear(k):                              # hoe 'duur' is stoken in uur k (lagere COP en/of hogere prijs)
+        c = cop.cop(pi.hours[k]["to"], pi.curve[k], pi.silent)
+        return (pi.prices[k] if money else 1.0) / c
 
-    for _ in range(passes):
-        improved = False
-        for j in range(n):
-            if time.monotonic() - t_start > budget_s:
-                break
-            for ts, ch in opts_for(j):
-                if (ts, ch) == (supply[j], charge[j]):
-                    continue
-                sp, cg = supply[:], charge[:]
-                sp[j], cg[j] = ts, ch
-                c, r = cost(sp, cg)
-                if c < best_c - 1e-4:
-                    supply, charge, best_c, best_r, improved = sp, cg, c, r, True
-        # verschuiven: uur k uit, en in een warmer uur j (tot 12 uur eerder) bufferen
-        order = sorted((k for k in range(n) if supply[k] is not None), key=lambda k: pi.hours[k]["to"])
-        for k in order:
-            if time.monotonic() - t_start > budget_s:
-                break
-            for j in range(max(0, k - 12), k):
-                if pi.hours[j]["to"] <= pi.hours[k]["to"] + 0.5:
-                    continue
-                ts_j = supply[j] if supply[j] is not None else _clip(round(pi.curve[j]), pi.min_supply, top(j))
-                for extra in (0, 1, 2):
+    def search(supply, charge, budget):
+        t0 = time.monotonic()
+        best_c, best_r = cost(supply, charge)
+
+        def opts_for(j):
+            cur = supply[j]
+            centre = cur if cur is not None else pi.curve[j]
+            out = [(None, CHARGE_K)]
+            for d in (-4, -2, -1, 0, 1, 2, 4):
+                ts = _clip(round(centre + d), pi.min_supply, top(j))
+                for ch in (CHARGE_K, CHARGE_HIGH):
+                    out.append((ts, ch))
+            out.append((_clip(round(pi.curve[j]), pi.min_supply, top(j)), CHARGE_K))
+            return list(dict.fromkeys(out))
+
+        for _ in range(passes):
+            improved = False
+            for j in range(n):
+                if time.monotonic() - t0 > budget:
+                    break
+                for ts, ch in opts_for(j):
+                    if (ts, ch) == (supply[j], charge[j]):
+                        continue
                     sp, cg = supply[:], charge[:]
-                    sp[k], cg[k] = None, CHARGE_K
-                    sp[j], cg[j] = _clip(ts_j + extra, pi.min_supply, top(j)), CHARGE_HIGH
+                    sp[j], cg[j] = ts, ch
                     c, r = cost(sp, cg)
                     if c < best_c - 1e-4:
                         supply, charge, best_c, best_r, improved = sp, cg, c, r, True
-                        break
-                if supply[k] is None:
+            order = sorted((k for k in range(n) if supply[k] is not None), key=dear, reverse=True)
+            for k in order:
+                if time.monotonic() - t0 > budget:
                     break
-        if not improved:
+                for j in range(max(0, k - 12), k):
+                    if dear(j) >= dear(k) * 0.97:
+                        continue
+                    ts_j = supply[j] if supply[j] is not None else _clip(round(pi.curve[j]), pi.min_supply, top(j))
+                    for extra in (0, 1, 2):
+                        sp, cg = supply[:], charge[:]
+                        sp[k], cg[k] = None, CHARGE_K
+                        sp[j], cg[j] = _clip(ts_j + extra, pi.min_supply, top(j)), CHARGE_HIGH
+                        c, r = cost(sp, cg)
+                        if c < best_c - 1e-4:
+                            supply, charge, best_c, best_r, improved = sp, cg, c, r, True
+                            break
+                    if supply[k] is None:
+                        break
+            if not improved:
+                break
+        return best_c, supply, charge, best_r
+
+    starts = [
+        ([round(pi.curve[j] * 2) / 2 if base.heat_h[j] > 0 else None for j in range(n)], [CHARGE_K] * n),
+        ([_clip(round(pi.curve[j]) - 2, pi.min_supply, top(j)) for j in range(n)], [CHARGE_K] * n),
+    ]
+    if money:                                 # goedkope uren vol laden, dure uren uit
+        cheap = sorted(pi.prices[:n])[n // 2]
+        starts.append(([_clip(round(pi.curve[j]), pi.min_supply, top(j)) if pi.prices[j] <= cheap else None
+                        for j in range(n)], [CHARGE_HIGH if pi.prices[j] <= cheap else CHARGE_K for j in range(n)]))
+    best = None
+    for k, (sp, cg) in enumerate(starts):
+        left = budget_s - (time.monotonic() - t_start)
+        if left <= 0:
             break
+        res = search(sp, cg, left / (len(starts) - k))
+        if best is None or res[0] < best[0] - 1e-6:
+            best = res
+    _c, supply, charge, best_r = best
     return {"supply": supply, "charge": charge, "plan": best_r, "base": base}
 
 
@@ -740,7 +800,10 @@ def explain(pi: PlanInput, res: dict, cop: CopMap) -> str:
         diff = base.kwh_el - plan.kwh_el
         pct = diff / base.kwh_el * 100
         txt += (f" Verwacht {plan.kwh_el:.1f} kWh tegen {base.kwh_el:.1f} kWh met de huidige regeling"
-                f" ({'−' if diff >= 0 else '+'}{abs(pct):.0f} %).")
+                f" ({'−' if diff >= 0 else '+'}{abs(pct):.0f} %)")
+        if plan.eur is not None and base.eur is not None:
+            txt += f", € {plan.eur:.2f} tegen € {base.eur:.2f}".replace(".", ",")
+        txt += "."
     if base.viol > plan.viol + 0.5 and plan.kwh_el > base.kwh_el:
         txt += " De huidige regeling zou kamers te ver laten zakken; daarom stookt het plan meer."
     if plan.viol > 0:

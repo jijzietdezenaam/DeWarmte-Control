@@ -53,6 +53,7 @@ class V4:
         self.fallback_until = 0.0
         self.fallback_why: str | None = None
         self.energy: list[dict] = []          # per dag: gemeten kWh en wat de huidige regeling (model) had gedaan
+        self.objective = H.OBJ_EUR_KWH        # waarop het plan stuurt (punt 3)
 
     # ------------------------------------------------------------------ opslag
     @property
@@ -70,13 +71,14 @@ class V4:
         self._last_fit_day = st.get("last_fit_day")
         self._backfilled = bool(st.get("backfilled"))
         self.steer_on = bool(st.get("steer_on"))
+        self.objective = st.get("objective") if st.get("objective") in H.OBJECTIVES else H.OBJ_EUR_KWH
         self.energy = st.get("energy") or []
 
     def _export(self) -> dict:
         return {"samples": self.samples.export(), "params": {k: p.export() for k, p in self.params.items()},
                 "emitters": self.emitters, "cop": self.cop.export(), "fc": self.fc.export(),
                 "scores": self.scores[-60:], "last_fit_day": self._last_fit_day, "backfilled": self._backfilled,
-                "steer_on": self.steer_on, "energy": self.energy[-60:]}
+                "steer_on": self.steer_on, "energy": self.energy[-60:], "objective": self.objective}
 
     def save(self, delay: float = 30) -> None:
         self._store.async_delay_save(self._export, delay)
@@ -259,16 +261,31 @@ class V4:
             r["to"] = round(self.fc.corrected(r["to_raw"], (r["t"] - now) / 3600), 2)
         return out
 
+    def co2_entity(self) -> str | None:
+        ent = self.c.cfg.get("co2_entity") or "sensor.electricity_maps_co2_intensity"
+        return ent if self.hass.states.get(ent) is not None else None
+
+    def _price_offset(self, ts: float) -> float:
+        """Euro-stand: bij dure stroom mogen kamers zakken zoals bij prijsslim verwarmen (max band_down, nooit onder min=)."""
+        if self.objective == H.OBJ_KWH or not self.c.planner.prices:
+            return 0.0
+        try:
+            raw, _why = self.c.planner.raw_offset(ts)
+        except Exception:  # noqa: BLE001
+            return 0.0
+        return min(0.0, raw)                  # alleen zakken; voorverwarmen regelt het plan zelf (bufferen)
+
     def _targets(self, ts: float) -> dict[str, float | None]:
         c = self.c
         home, vac = c._home(), c.vacation_active(ts)
+        off = self._price_offset(ts)
         out = {}
         for cfg in c.room_cfgs:
             if c.rooms_ctl.mode.get(cfg.key, "heat") == "off":
                 out[cfg.key] = None
                 continue
             try:
-                out[cfg.key] = c._room_target(cfg.key, cfg, ts, home, vac, probe=True)[0]
+                out[cfg.key] = c._room_target(cfg.key, cfg, ts, home, vac, probe=True, probe_offset=off)[0]
             except Exception:  # noqa: BLE001
                 out[cfg.key] = None
         return out
@@ -303,6 +320,8 @@ class V4:
             p = self.params.get(k)
             tms[k] = H._tm_estimate(p.p, rows, len(rows) - 1, k) if p and rows else None
         off = getattr(c.engine, "offset", 0.0) or 0.0
+        co2_st = self.hass.states.get(self.co2_entity() or "")
+        co2 = _f(co2_st.state) if co2_st is not None else None
         curve = [round(min(max(s.curve_start - s.curve_slope * h["to"] + off, s.min_supply), s.max_supply) * 2) / 2
                  for h in hours]
         pi = H.PlanInput(now=now, rooms=self.rooms, names={r.key: r.name for r in c.room_cfgs}, temps=temps,
@@ -310,12 +329,21 @@ class V4:
                          targets=[self._targets(h["t"] + 1800) for h in hours], hours=hours, curve=curve,
                          min_supply=s.min_supply, max_supply=min(s.max_supply, 40.0), silent=True,
                          caps={k: c.planner.s.room_max for k in self.rooms if k in c.planner.capped},
-                         soft={k for k in self.rooms if k in c.trv_rooms})
+                         soft={k for k in self.rooms if k in c.trv_rooms},
+                         prices=[c.planner._mean(h["t"], h["t"] + 3600) for h in hours],
+                         co2=[co2] * len(hours), objective=self.objective)
         res = await self.hass.async_add_executor_job(H.make_plan, pi, self.cop)
         self.plan = {"pi": pi, "res": res, "t": now, "uitleg": H.explain(pi, res, self.cop)}
         self.status = "klaar"
 
     # ------------------------------------------------------------------ sturen (punt 2)
+    async def async_set_objective(self, obj: str) -> None:
+        if obj in H.OBJECTIVES:
+            self.objective = obj
+            self._last_plan = 0.0              # meteen opnieuw plannen
+            self.save(1)
+            self.c.async_update_listeners()
+
     async def async_set_steer(self, on: bool) -> None:
         self.steer_on = on
         self.fallback_until, self.fallback_why = 0.0, None
@@ -434,10 +462,14 @@ class V4:
                           "buffer": (res.get("charge") or [H.CHARGE_K] * 24)[j] > H.CHARGE_K,
                           "buiten": round(h["to"], 1), "zon": h.get("sun"),
                           "kwh": plan.el_h[j], "kwh_huidig": cur.el_h[j],
+                          "prijs": None if not pi.prices or pi.prices[j] is None else round(pi.prices[j], 3),
                           "cop": None if res["supply"][j] is None else round(self.cop.cop(h["to"], res["supply"][j]), 2)})
         pct = None if cur.kwh_el <= 0 else round((cur.kwh_el - plan.kwh_el) / cur.kwh_el * 100)
         return {**base, "uitleg": self.plan["uitleg"], "berekend": time.strftime("%H:%M", time.localtime(self.plan["t"])),
+                "doel": H.OBJECTIVES.get(pi.objective, pi.objective),
                 "kwh_plan": plan.kwh_el, "kwh_huidige_regeling": cur.kwh_el, "besparing_pct": pct,
+                "eur_plan": plan.eur, "eur_huidige_regeling": cur.eur,
+                "co2_kg_plan": plan.co2_kg, "co2_kg_huidige_regeling": cur.co2_kg,
                 "warmte_kwh_plan": plan.kwh_th, "warmte_kwh_huidig": cur.kwh_th, "uren": hours,
                 "kamers": {pi.names.get(k, k): {"verwacht": v, "max_tekort": plan.worst.get(k)}
                            for k, v in plan.temps.items()}}

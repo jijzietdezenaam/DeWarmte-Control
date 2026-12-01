@@ -296,10 +296,13 @@ def _v4_view(r: Resolve, rooms: list[tuple[str, str, str]]) -> dict:
     plan, acc, cop, model = (r("sensor", k) for k in ("v4_plan", "v4_accuracy", "v4_cop", "v4_model"))
     plan_md = {"type": "markdown", "title": "Plan komende 24 uur (meekijken, stuurt nog niet)",
                "content": "{%% set a = states.%s.attributes %%}**{{ a.uitleg or a.status }}**\n\n"
+                          "{%% if a.doel %%}Doel: {{ a.doel }}{%% if a.co2_kg_plan %%} · CO₂ ca. {{ a.co2_kg_plan }} kg "
+                          "(huidig {{ a.co2_kg_huidige_regeling }} kg){%% endif %%}\n\n{%% endif %%}"
                           "{{ '✅' if a.betrouwbaar else '⏳' }} {{ a.betrouwbaarheid }}\n\n"
-                          "{%% if a.uren %%}| uur | aanvoer | buiten | kWh plan | kWh nu |\n|---|---|---|---|---|\n"
+                          "{%% if a.uren %%}| uur | aanvoer | buiten | prijs | kWh plan | kWh nu |\n|---|---|---|---|---|---|\n"
                           "{%% for x in a.uren %%}| {{ x.tijd }} | {{ (x.aanvoer ~ ' °C' ~ (' +buffer' if x.buffer else '')) if x.aanvoer else 'uit' }} | "
-                          "{{ x.buiten }} | {{ x.kwh }} | {{ x.kwh_huidig }} |\n{%% endfor %%}{%% endif %%}" % plan}
+                          "{{ x.buiten }} | {{ x.prijs if x.prijs is not none else '–' }} | {{ x.kwh }} | {{ x.kwh_huidig }} |\n"
+                          "{%% endfor %%}{%% endif %%}" % plan}
     acc_md = {"type": "markdown", "title": "Hoe goed voorspelt het model?",
               "content": "{%% set a = states.%s.attributes %%}{{ a.uitleg }}\n\n"
                          "| dag | 1 u model | 1 u gelijk | 4 u model | 4 u gelijk | 12 u model | 12 u gelijk |\n"
@@ -329,7 +332,7 @@ def _v4_view(r: Resolve, rooms: list[tuple[str, str, str]]) -> dict:
                            "{{ k.afgifte_radiator }} | {{ k.verlies_naar_buiten }} | {{ k.uitwisseling_andere_kamers }} | "
                            "{{ k.zon }} | {{ k.traagheid_massa_uur }} | {{ k.fitfout_4u_K }} |\n{%% endfor %%}" % (model, model)}
     steer = {"type": "entities", "title": "Sturen", "entities": [
-        r("switch", "v4_steer"), {"type": "attribute", "entity": r("switch", "v4_steer"), "attribute": "reden",
+        r("select", "v4_objective"), r("switch", "v4_steer"), {"type": "attribute", "entity": r("switch", "v4_steer"), "attribute": "reden",
                                   "name": "Status"}]}
     energy_md = {"type": "markdown", "title": "Gemeten verbruik per dag",
                  "content": "{%% set a = states.%s.attributes %%}| dag | buiten | gemeten kWh | huidige regeling (model) | uren gestuurd |\n"

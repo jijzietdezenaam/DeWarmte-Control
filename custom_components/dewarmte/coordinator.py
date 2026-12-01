@@ -1025,7 +1025,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         return None if st is None else _f(st.state)
 
     def _room_target(self, key: str, cfg, now: float, home: bool, vac: bool,
-                     probe: bool = False) -> tuple[float | None, str]:
+                     probe: bool = False, probe_offset: float | None = None) -> tuple[float | None, str]:
         """probe=True: doel voor een (toekomstig) tijdstip uitrekenen zonder prijs-offset en zonder iets te
         onthouden of te wissen (voor het V4-plan)."""
         p = self.planner
@@ -1048,7 +1048,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
                 away += p.s.away_long_extra
                 ret_why = " (lang weg tot " + time.strftime("%H:%M", time.localtime(ret)) + ")"
         down = p.s.band_down if cfg.price_down is None else cfg.price_down
-        off = p.offset if self._plan_active() and not probe else 0.0
+        off = p.offset if self._plan_active() and not probe else (probe_offset or 0.0)
         off = max(off, -down)                            # duur: per kamer begrensd
         if not home and off < 0:
             off = min(0.0, off + away)                   # afwezig en duur stapelen niet: de grootste telt
