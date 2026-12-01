@@ -604,3 +604,23 @@ def test_vacation_base_load_only_when_freezing():
     assert e.update(inp(0, outdoor=8.0, rooms=r, vacation=True))["base_load"] is False
     e = eng.Engine(eng.Settings())
     assert e.update(inp(0, outdoor=1.0, rooms=r, vacation=True))["base_load"] is True
+
+def test_v4_plan_steers_on_off_and_supply():
+    e = eng.Engine(eng.Settings(keep_on_below=-10, curve_start=34, min_on_min=30))
+    # rooms warm genoeg (gewone regeling zou niet stoken), plan zegt: aan op 28 °C
+    d = run(e, 0, 20 * 60, rooms=rooms(0, 20.6, 20.5), plan_on=True, plan_supply=28.0)
+    assert d["v4_steer"] and d["unit_on_desired"] is True and d["supply_target"] == 28.0
+    w = [p for p in d["planned_writes"] if p["register"] == 773]
+    assert w and w[0]["value"] == 1
+    # plan zegt uit: na minimale looptijd uit, ook al zit een kamer iets onder doel
+    d = run(e, 20 * 60, 60 * 60, rooms=rooms(80, 20.2, 20.5), plan_on=False, plan_supply=None, on_773=1, f_comp=30)
+    assert d["unit_on_desired"] is False
+    # bijsturing/offset leren niet terwijl het plan stuurt
+    assert e.trim == 0.0 and e.offset == 0.0
+
+def test_v4_plan_supply_clamped_and_dhw_support_wins():
+    e = eng.Engine(eng.Settings(keep_on_below=-10, max_supply=45, min_supply=25, dhw_source_supply=30))
+    d = run(e, 0, 120, plan_on=True, plan_supply=20.0)
+    assert d["supply_target"] == 25.0
+    d = run(e, 120, 240, plan_on=False, plan_supply=None, pomp_t_power_w=900, t_source_in=10)
+    assert d["source_support"] and d["unit_on_desired"] is True and d["supply_target"] >= 30

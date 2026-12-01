@@ -11,7 +11,7 @@ from .sensor import main_device
 async def async_setup_entry(hass, entry, async_add_entities):
     c = hass.data[DOMAIN][entry.entry_id]
     async_add_entities([ControlSwitch(c, entry), ServiceSwitch(c, entry), PlanSwitch(c, entry), VacationSwitch(c, entry),
-                        RoomControlSwitch(c, entry)])
+                        RoomControlSwitch(c, entry), V4SteerSwitch(c, entry)])
 
 
 class ControlSwitch(CoordinatorEntity, SwitchEntity):
@@ -157,3 +157,31 @@ class RoomControlSwitch(CoordinatorEntity, SwitchEntity):
 
     async def async_turn_off(self, **kwargs) -> None:
         await self.coordinator.async_set_room_control(False)
+
+
+class V4SteerSwitch(CoordinatorEntity, SwitchEntity):
+    """V4: het 24-uursplan bepaalt pomp aan/uit en aanvoer (alleen als het betrouwbaar is; anders vangnet)."""
+
+    _attr_has_entity_name = True
+    _attr_name = "V4-plan stuurt"
+    _attr_icon = "mdi:calendar-clock"
+
+    def __init__(self, coordinator, entry) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_v4_steer"
+        self._attr_device_info = main_device(entry)
+
+    @property
+    def is_on(self) -> bool:
+        return self.coordinator.v4.steer_on
+
+    @property
+    def extra_state_attributes(self):
+        active, why = self.coordinator.v4.steer_check()
+        return {"stuurt_nu": active, "reden": why}
+
+    async def async_turn_on(self, **kwargs) -> None:
+        await self.coordinator.v4.async_set_steer(True)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        await self.coordinator.v4.async_set_steer(False)

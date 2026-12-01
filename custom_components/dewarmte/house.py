@@ -157,7 +157,7 @@ class RoomParams:
 def room_rate(p: list[float], T: float, tm: float, u: float, ts: float | None, to: float, th: float,
               sun: float) -> float:
     a, b, c, s, d, km, _tau = p
-    heat = a * u * max(0.0, (ts if ts is not None else T) - T)
+    heat = a * u * ((ts if ts is not None else T) - T)     # koud water door een open radiator koelt ook
     return heat - b * (T - to) - c * (T - th) - km * (T - tm) + s * sun + d
 
 
@@ -201,11 +201,30 @@ def rollout(p: list[float], rows: list[dict], i0: int, n: int, key: str, rooms: 
     return T
 
 
+DROP_SKIP = 0.6                               # sneller zakken dan 0,6 K per kwartier = raam/afwijking
+
+
+def _odd(rows: list[dict], key: str) -> set[int]:
+    """Kwartieren waarin de kamer onnatuurlijk snel afkoelt (raam open, deur naar buiten, sensor op een
+    koude leiding). Daar leert en scoort het model niet op."""
+    bad = set()
+    prev = None
+    for i, r in enumerate(rows):
+        T = r.get("T_" + key)
+        if T is not None and prev is not None and prev - T > DROP_SKIP:
+            bad.update(range(max(0, i - 1), i + 4))
+        prev = T
+    return bad
+
+
 def _starts(rows: list[dict], key: str, t_from: float, t_to: float, every: int, n: int) -> list[int]:
     out = []
+    bad = _odd(rows, key)
     for i in range(0, max(0, len(rows) - n), every):
         r = rows[i]
         if t_from <= r["t"] < t_to and r.get("T_" + key) is not None and rows[i + n].get("T_" + key) is not None:
+            if bad and any(j in bad for j in range(i, i + n + 1)):
+                continue
             out.append(i)
     return out
 
@@ -504,6 +523,9 @@ class ForecastTracker:
 
 
 # ----------------------------------------------------------------------------------- plan
+CHARGE_HIGH = 1.0                             # in warme uren mogen kamers tot doel + 1 laden (buffer)
+
+
 @dataclass
 class PlanInput:
     now: float
@@ -519,6 +541,7 @@ class PlanInput:
     min_supply: float = 25.0
     max_supply: float = 40.0
     silent: bool = True
+    caps: dict[str, float] = field(default_factory=dict)    # maximale kamertemperatuur (bijv. slaapkamers 19)
 
 
 @dataclass
@@ -532,12 +555,13 @@ class SimResult:
     worst: dict[str, float]
 
 
-def simulate_plan(pi: PlanInput, cop: CopMap, supply: list[float | None], baseline: bool = False) -> SimResult:
-    """Simuleer 24 uur met per uur een aanvoertemperatuur (None = uit).
+def simulate_plan(pi: PlanInput, cop: CopMap, supply: list[float | None], baseline: bool = False,
+                  charge: list[float] | None = None) -> SimResult:
+    """Simuleer 24 uur met per uur een aanvoertemperatuur (None = uit) en een laadniveau.
 
-    Kleppen: open zolang de kamer onder doel + 0,5 zit (zo laden ze mee als de pomp draait).
-    baseline=True bootst de huidige regeling na: pomp aan zodra een kamer 0,5 onder doel is, uit als
-    alle kamers doel + 0,5 halen; aanvoer = stooklijn."""
+    Kleppen: open zolang de kamer onder doel + laadniveau zit (0,5 normaal, 1,0 = bufferen in een warm uur),
+    nooit boven het kamermaximum. baseline=True bootst de huidige regeling na: pomp aan zodra een kamer 0,5
+    onder doel is, uit als alle kamers doel + 0,5 halen; aanvoer = stooklijn."""
     keys = [k for k in pi.rooms if pi.temps.get(k) is not None and k in pi.params]
     T = {k: pi.temps[k] for k in keys}
     tm = {k: pi.tms.get(k) if pi.tms.get(k) is not None else T[k] for k in keys}
@@ -558,6 +582,7 @@ def simulate_plan(pi: PlanInput, cop: CopMap, supply: list[float | None], baseli
     for j, hr in enumerate(pi.hours):
         to, sun = hr["to"], hr.get("sun", 0.0)
         tg = pi.targets[j] if j < len(pi.targets) else pi.targets[-1]
+        ch = CHARGE_K if baseline or charge is None else charge[j]
         q_hour = el_hour = 0.0
         for _ in range(sub):
             if baseline:
@@ -576,8 +601,12 @@ def simulate_plan(pi: PlanInput, cop: CopMap, supply: list[float | None], baseli
                 p = P[k]
                 target = tg.get(k)
                 u = 0.0
-                if ts is not None and target is not None and T[k] < target + CHARGE_K:
-                    u = 1.0
+                if ts is not None and target is not None:
+                    top = target + ch
+                    if k in pi.caps:
+                        top = min(top, max(target, pi.caps[k]))
+                    if T[k] < top:
+                        u = 1.0
                 th = (mean * len(T) - T[k]) / (len(T) - 1) if len(T) > 1 else T[k]
                 rate = room_rate(p, T[k], tm[k], u, ts, to, th, sun)
                 if ts is not None:
@@ -611,41 +640,74 @@ def simulate_plan(pi: PlanInput, cop: CopMap, supply: list[float | None], baseli
                      {k: round(v, 2) for k, v in worst.items()})
 
 
-def make_plan(pi: PlanInput, cop: CopMap, passes: int = 3) -> dict:
-    """Zoek per uur de aanvoertemperatuur (of uit) met de minste kWh die de comforteisen haalt."""
-    base = simulate_plan(pi, cop, [None] * len(pi.hours), baseline=True)
-    # startpunt: de huidige regeling, per uur 'stoken op de stooklijn' als die in dat uur stookte
-    supply: list[float | None] = [pi.curve[j] if base.heat_h[j] > 0 else None for j in range(len(pi.hours))]
+def make_plan(pi: PlanInput, cop: CopMap, passes: int = 3, budget_s: float = 20.0) -> dict:
+    """Zoek per uur de aanvoertemperatuur (of uit) en het laadniveau met de minste kWh die de comforteisen haalt.
 
-    def cost(s):
-        r = simulate_plan(pi, cop, s)
+    1. Per uur: uit / lager / hoger / stooklijn, en laden tot doel + 0,5 of + 1.
+    2. Verschuiven: een koud uur uitzetten en in de uren ervóór (warmer, betere COP) meer laden."""
+    n = len(pi.hours)
+    t_start = time.monotonic()
+    base = simulate_plan(pi, cop, [None] * n, baseline=True)
+    supply: list[float | None] = [round(pi.curve[j] * 2) / 2 if base.heat_h[j] > 0 else None for j in range(n)]
+    charge: list[float] = [CHARGE_K] * n
+
+    def cost(sp, ch):
+        r = simulate_plan(pi, cop, sp, charge=ch)
         return r.kwh_el + 100 * r.viol, r
 
-    best_c, best_r = cost(supply)
+    best_c, best_r = cost(supply, charge)
+
+    def opts_for(j):
+        cur = supply[j]
+        centre = cur if cur is not None else pi.curve[j]
+        out = [(None, CHARGE_K)]
+        for d in (-4, -2, -1, 0, 1, 2, 4):
+            ts = _clip(round(centre + d), pi.min_supply, pi.max_supply)
+            for ch in (CHARGE_K, CHARGE_HIGH):
+                out.append((ts, ch))
+        out.append((_clip(round(pi.curve[j]), pi.min_supply, pi.max_supply), CHARGE_K))
+        return list(dict.fromkeys(out))
+
     for _ in range(passes):
         improved = False
-        for j in range(len(pi.hours)):
-            cur = supply[j]
-            opts: list[float | None] = [None]
-            centre = cur if cur is not None else pi.curve[j]
-            for d in (-4, -2, -1, 1, 2, 4):
-                opts.append(_clip(round(centre + d), pi.min_supply, pi.max_supply))
-            opts.append(round(pi.curve[j]))
-            for o in dict.fromkeys(opts):
-                if o == cur:
+        for j in range(n):
+            if time.monotonic() - t_start > budget_s:
+                break
+            for ts, ch in opts_for(j):
+                if (ts, ch) == (supply[j], charge[j]):
                     continue
-                trial = supply[:]
-                trial[j] = o
-                c, r = cost(trial)
+                sp, cg = supply[:], charge[:]
+                sp[j], cg[j] = ts, ch
+                c, r = cost(sp, cg)
                 if c < best_c - 1e-4:
-                    supply, best_c, best_r, improved = trial, c, r, True
+                    supply, charge, best_c, best_r, improved = sp, cg, c, r, True
+        # verschuiven: uur k uit, en in een warmer uur j (tot 12 uur eerder) bufferen
+        order = sorted((k for k in range(n) if supply[k] is not None), key=lambda k: pi.hours[k]["to"])
+        for k in order:
+            if time.monotonic() - t_start > budget_s:
+                break
+            for j in range(max(0, k - 12), k):
+                if pi.hours[j]["to"] <= pi.hours[k]["to"] + 0.5:
+                    continue
+                ts_j = supply[j] if supply[j] is not None else _clip(round(pi.curve[j]), pi.min_supply, pi.max_supply)
+                for extra in (0, 1, 2):
+                    sp, cg = supply[:], charge[:]
+                    sp[k], cg[k] = None, CHARGE_K
+                    sp[j], cg[j] = _clip(ts_j + extra, pi.min_supply, pi.max_supply), CHARGE_HIGH
+                    c, r = cost(sp, cg)
+                    if c < best_c - 1e-4:
+                        supply, charge, best_c, best_r, improved = sp, cg, c, r, True
+                        break
+                if supply[k] is None:
+                    break
         if not improved:
             break
-    return {"supply": supply, "plan": best_r, "base": base}
+    return {"supply": supply, "charge": charge, "plan": best_r, "base": base}
 
 
 def explain(pi: PlanInput, res: dict, cop: CopMap) -> str:
     plan, base, supply = res["plan"], res["base"], res["supply"]
+    charge = res.get("charge") or [CHARGE_K] * len(supply)
     on = [j for j, s in enumerate(supply) if s is not None and plan.heat_h[j] > 0]
     if not on:
         txt = "Komende 24 uur hoeft de pomp volgens het model niet te stoken."
@@ -663,7 +725,8 @@ def explain(pi: PlanInput, res: dict, cop: CopMap) -> str:
             to = sum(pi.hours[j]["to"] for j in range(s, e + 1)) / (e - s + 1)
             rng = f"{min(ts):.0f}" if round(min(ts)) == round(max(ts)) else f"{min(ts):.0f}–{max(ts):.0f}"
             when = "de hele dag" if e - s + 1 >= len(pi.hours) else f"{t0}–{t1}"
-            parts.append(f"{when} op {rng} °C (buiten {to:.0f} °C)")
+            buf = " en buffert" if any(charge[j] > CHARGE_K for j in range(s, e + 1)) else ""
+            parts.append(f"{when} op {rng} °C{buf} (buiten {to:.0f} °C)")
         if len(blocks) > 4:
             parts.append(f"en nog {len(blocks) - 4} korte blokken")
         txt = "Stookt " + ", ".join(parts) + "."
@@ -677,3 +740,46 @@ def explain(pi: PlanInput, res: dict, cop: CopMap) -> str:
     if plan.viol > 0:
         txt += " Let op: niet alle kamers halen het minimum volgens het model."
     return txt
+
+
+def replay_day(rows: list[dict], rooms: list[str], params: dict[str, RoomParams], emitters: dict[str, float],
+               cop: CopMap, t_from: float, t_to: float) -> dict | None:
+    """Terugkijken op een etmaal: gemeten verbruik tegen wat de huidige regeling volgens het model had gebruikt
+    bij hetzelfde weer en dezelfde doelen. Zo wordt de besparing van het plan gemeten, niet alleen voorspeld."""
+    sel = [r for r in rows if t_from <= r["t"] < t_to]
+    if len(sel) < 80:
+        return None
+    hours, targets, curve = [], [], []
+    for h0 in range(int(t_from), int(t_to), 3600):
+        hs = [r for r in sel if h0 <= r["t"] < h0 + 3600]
+        if not hs:
+            return None
+        hours.append({"t": h0, "to": sum(r.get("to") or 0 for r in hs) / len(hs),
+                      "sun": sum(r.get("sun") or 0 for r in hs) / len(hs)})
+        tg = {}
+        for k in rooms:
+            g = [r["G_" + k] for r in hs if r.get("G_" + k) is not None]
+            tg[k] = sum(g) / len(g) if g else None
+        targets.append(tg)
+        cv = [r["curve"] for r in hs if r.get("curve") is not None]
+        curve.append(sum(cv) / len(cv) if cv else 34 - 0.5 * hours[-1]["to"])
+    if any(all(v is None for v in tg.values()) for tg in targets):
+        return None
+    i0 = rows.index(sel[0])
+    temps = {k: sel[0].get("T_" + k) for k in rooms}
+    tms = {k: _tm_estimate(params[k].p, rows, i0, k) if k in params else None for k in rooms}
+    pi = PlanInput(now=t_from, rooms=rooms, names={k: k for k in rooms}, temps=temps, tms=tms, params=params,
+                   emitters=emitters, targets=targets, hours=hours, curve=curve)
+    base = simulate_plan(pi, cop, [None] * len(hours), baseline=True)
+    heat = [r for r in sel if not (r.get("dhw") or 0) > 0.1]
+    measured = sum((r.get("p") or 0) for r in heat) / 1000 * 0.25
+    steer_h = sum((r.get("steer") or 0) for r in sel) * 0.25
+    below = {}
+    for k in rooms:
+        d = [max(0.0, (r.get("G_" + k) or 0) - (r.get("T_" + k) or 0)) for r in sel
+             if r.get("G_" + k) is not None and r.get("T_" + k) is not None]
+        if d:
+            below[k] = round(max(d), 2)
+    return {"kwh_gemeten": round(measured, 2), "kwh_huidige_regeling_model": base.kwh_el,
+            "uren_gestuurd": round(steer_h, 1), "buiten_gem": round(sum(h["to"] for h in hours) / len(hours), 1),
+            "max_tekort": below}

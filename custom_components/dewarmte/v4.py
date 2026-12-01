@@ -49,6 +49,10 @@ class V4:
         self._last_fit_day: str | None = None
         self._busy = False
         self._backfilled = False
+        self.steer_on = False                 # schakelaar 'V4-plan stuurt'
+        self.fallback_until = 0.0
+        self.fallback_why: str | None = None
+        self.energy: list[dict] = []          # per dag: gemeten kWh en wat de huidige regeling (model) had gedaan
 
     # ------------------------------------------------------------------ opslag
     @property
@@ -65,11 +69,14 @@ class V4:
         self.scores = st.get("scores") or []
         self._last_fit_day = st.get("last_fit_day")
         self._backfilled = bool(st.get("backfilled"))
+        self.steer_on = bool(st.get("steer_on"))
+        self.energy = st.get("energy") or []
 
     def _export(self) -> dict:
         return {"samples": self.samples.export(), "params": {k: p.export() for k, p in self.params.items()},
                 "emitters": self.emitters, "cop": self.cop.export(), "fc": self.fc.export(),
-                "scores": self.scores[-60:], "last_fit_day": self._last_fit_day, "backfilled": self._backfilled}
+                "scores": self.scores[-60:], "last_fit_day": self._last_fit_day, "backfilled": self._backfilled,
+                "steer_on": self.steer_on, "energy": self.energy[-60:]}
 
     def save(self, delay: float = 30) -> None:
         self._store.async_delay_save(self._export, delay)
@@ -106,8 +113,12 @@ class V4:
             vals["ts"] = _f(v.get("t_supply"))
         for key, info in self.c.room_info.items():
             vals["T_" + key] = info.get("current")
+            vals["G_" + key] = info.get("target")
             valve = info.get("valve")
             vals["u_" + key] = 0.0 if valve is None or not flowing else valve / 100
+        if d.get("base_curve") is not None:
+            vals["curve"] = d["base_curve"] + (d.get("offset") or 0.0)
+        vals["steer"] = 1.0 if d.get("v4_steer") else 0.0
         done = self.acc.add(now, vals)
         if done:
             self.samples.add(done)
@@ -202,9 +213,17 @@ class V4:
                         scores.append({"datum": time.strftime("%Y-%m-%d", time.localtime(night)), **sc})
                 params = {k: H.fit_room(rows, k, rooms, params[k], night) for k in rooms}
             em = H.fit_emitters(rows, rooms, self.emitters)
-            return params, scores, em
+            energy = []
+            if any(p.fitted_at for p in params.values()):
+                for night in nights[-8:]:
+                    e = H.replay_day(rows, rooms, params, em, self.cop, night - 27.5 * 3600, night - 3.5 * 3600)
+                    if e:
+                        energy.append({"datum": time.strftime("%Y-%m-%d", time.localtime(night - 86400)), **e})
+            return params, scores, em, energy
 
-        params, scores, em = await self.hass.async_add_executor_job(job)
+        params, scores, em, energy = await self.hass.async_add_executor_job(job)
+        have_e = {e["datum"] for e in self.energy}
+        self.energy = (self.energy + [e for e in energy if e["datum"] not in have_e])[-60:]
         self.params, self.emitters = params, em
         have = {s["datum"] for s in self.scores}
         self.scores += [s for s in scores if s["datum"] not in have]
@@ -260,8 +279,10 @@ class V4:
             return
         fc = await self._async_forecast()
         now = time.time()
-        hour0 = (int(now // 3600) + 1) * 3600 if now % 3600 > 1800 else int(now // 3600) * 3600
+        hour0 = int(now // 3600) * 3600                  # altijd vanaf het lopende uur (dat moet het plan dekken)
         hours = [r for r in fc if r["t"] >= hour0][:24]
+        if hours and hours[0]["t"] > hour0:
+            hours = [{**hours[0], "t": hour0}] + hours[:23]
         if len(hours) < 12:
             self.status = "geen weersverwachting"
             return
@@ -279,10 +300,90 @@ class V4:
         pi = H.PlanInput(now=now, rooms=self.rooms, names={r.key: r.name for r in c.room_cfgs}, temps=temps,
                          tms=tms, params=self.params, emitters=self.emitters,
                          targets=[self._targets(h["t"] + 1800) for h in hours], hours=hours, curve=curve,
-                         min_supply=s.min_supply, max_supply=min(s.max_supply, 40.0), silent=True)
+                         min_supply=s.min_supply, max_supply=min(s.max_supply, 40.0), silent=True,
+                         caps={k: c.planner.s.room_max for k in self.rooms if k in c.planner.capped})
         res = await self.hass.async_add_executor_job(H.make_plan, pi, self.cop)
         self.plan = {"pi": pi, "res": res, "t": now, "uitleg": H.explain(pi, res, self.cop)}
         self.status = "klaar"
+
+    # ------------------------------------------------------------------ sturen (punt 2)
+    async def async_set_steer(self, on: bool) -> None:
+        self.steer_on = on
+        self.fallback_until, self.fallback_why = 0.0, None
+        self.save(1)
+        self.c.async_update_listeners()
+
+    def _hour_index(self, now: float) -> int | None:
+        if not self.plan:
+            return None
+        for j, h in enumerate(self.plan["pi"].hours):
+            if h["t"] <= now < h["t"] + 3600:
+                return j
+        return None
+
+    def _expected(self, key: str, now: float) -> float | None:
+        """Wat het plan voor nu voorspelde (lineair tussen de uureinden)."""
+        pi, res = self.plan["pi"], self.plan["res"]
+        temps = res["plan"].temps.get(key)
+        j = self._hour_index(now)
+        if not temps or j is None:
+            return None
+        start = pi.temps.get(key) if j == 0 else temps[j - 1]
+        if start is None:
+            return None
+        h0 = pi.hours[j]["t"]
+        if j == 0 and pi.now > h0:
+            h0 = pi.now
+        f = min(1.0, max(0.0, (now - h0) / max(60.0, pi.hours[j]["t"] + 3600 - h0)))
+        return start + f * (temps[j] - start)
+
+    def steer_check(self, now: float | None = None) -> tuple[bool, str]:
+        """Mag het plan nu sturen? Zo niet: waarom (vangnet)."""
+        now = time.time() if now is None else now
+        if not self.steer_on:
+            return False, "schakelaar uit"
+        ok, why = self.reliable()
+        if not ok:
+            return False, "nog niet betrouwbaar: " + why
+        if now < self.fallback_until:
+            return False, f"vangnet tot {time.strftime('%H:%M', time.localtime(self.fallback_until))}: {self.fallback_why}"
+        if not self.plan or now - self.plan["t"] > 2 * 3600:
+            return False, "geen vers plan (ouder dan 2 uur)"
+        if self._hour_index(now) is None:
+            return False, "plan dekt dit uur niet"
+        for cfg in self.c.room_cfgs:
+            info = self.c.room_info.get(cfg.key) or {}
+            cur, tgt = info.get("current"), info.get("target")
+            if cur is None or tgt is None:
+                continue
+            if tgt - cur > H.DEFICIT_MAX + 0.05 and self.plan["pi"].temps.get(cfg.key) is not None and \
+                    tgt - cur > (self.plan["pi"].targets[0].get(cfg.key) or tgt) - self.plan["pi"].temps[cfg.key] + 0.05:
+                return self._trip(now, f"{cfg.name} {tgt - cur:.1f} K onder doel")
+            exp = self._expected(cfg.key, now)
+            if exp is not None and exp - cur > 0.3:
+                return self._trip(now, f"{cfg.name} {exp - cur:.1f} K kouder dan voorspeld")
+        return True, "plan stuurt"
+
+    def _trip(self, now: float, why: str) -> tuple[bool, str]:
+        self.fallback_until, self.fallback_why = now + 3600, why
+        self._last_plan = 0.0                  # meteen opnieuw plannen vanaf de werkelijke temperaturen
+        _LOGGER.info("V4: vangnet, gewone regeling neemt over (%s)", why)
+        return False, "vangnet: " + why
+
+    def steer_now(self) -> dict | None:
+        ok, _why = self.steer_check()
+        if not ok:
+            return None
+        j = self._hour_index(time.time())
+        res = self.plan["res"]
+        ts = res["supply"][j]
+        return {"on": ts is not None, "supply": ts, "charge": (res.get("charge") or [H.CHARGE_K] * 24)[j]}
+
+    def charge_now(self) -> float | None:
+        st = self.steer_now()
+        if st is None:
+            return None
+        return st["charge"] if st["on"] else 0.0
 
     # ------------------------------------------------------------------ voor sensoren
     def reliable(self) -> tuple[bool, str]:
@@ -310,7 +411,9 @@ class V4:
 
     def plan_attrs(self) -> dict:
         ok, why = self.reliable()
-        base = {"status": self.status, "stuurt": False, "betrouwbaar": ok, "betrouwbaarheid": why}
+        steer, steer_why = self.steer_check()
+        base = {"status": self.status, "stuurt": steer, "sturen": steer_why, "betrouwbaar": ok,
+                "betrouwbaarheid": why}
         if not self.plan:
             return base
         pi, res = self.plan["pi"], self.plan["res"]
@@ -319,6 +422,7 @@ class V4:
         for j, h in enumerate(pi.hours):
             hours.append({"tijd": time.strftime("%H:%M", time.localtime(h["t"])),
                           "aanvoer": res["supply"][j] if plan.heat_h[j] > 0 else None,
+                          "buffer": (res.get("charge") or [H.CHARGE_K] * 24)[j] > H.CHARGE_K,
                           "buiten": round(h["to"], 1), "zon": h.get("sun"),
                           "kwh": plan.el_h[j], "kwh_huidig": cur.el_h[j],
                           "cop": None if res["supply"][j] is None else round(self.cop.cop(h["to"], res["supply"][j]), 2)})
@@ -356,7 +460,7 @@ class V4:
             p = [x[lead]["blijft_gelijk"] for x in last if lead in x]
             if m:
                 avg[lead] = {"model": round(sum(m) / len(m), 2), "blijft_gelijk": round(sum(p) / len(p), 2)}
-        return {"betrouwbaar": ok, "uitleg": why, "gemiddelde_7_dagen": avg,
+        return {"betrouwbaar": ok, "uitleg": why, "gemiddelde_7_dagen": avg, "energie_per_dag": self.energy[-14:],
                 "per_dag": [{"datum": x["datum"], **{k: {"model": v["model"], "blijft_gelijk": v["blijft_gelijk"]}
                                                      for k, v in x.items() if k != "datum"}} for x in self.scores[-14:]],
                 "weersverwachting_afwijking": {"gem_afwijking_K": self.fc.bias, "gem_fout_K": self.fc.mae},

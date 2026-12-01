@@ -298,7 +298,7 @@ def _v4_view(r: Resolve, rooms: list[tuple[str, str, str]]) -> dict:
                "content": "{%% set a = states.%s.attributes %%}**{{ a.uitleg or a.status }}**\n\n"
                           "{{ '✅' if a.betrouwbaar else '⏳' }} {{ a.betrouwbaarheid }}\n\n"
                           "{%% if a.uren %%}| uur | aanvoer | buiten | kWh plan | kWh nu |\n|---|---|---|---|---|\n"
-                          "{%% for x in a.uren %%}| {{ x.tijd }} | {{ x.aanvoer ~ ' °C' if x.aanvoer else 'uit' }} | "
+                          "{%% for x in a.uren %%}| {{ x.tijd }} | {{ (x.aanvoer ~ ' °C' ~ (' +buffer' if x.buffer else '')) if x.aanvoer else 'uit' }} | "
                           "{{ x.buiten }} | {{ x.kwh }} | {{ x.kwh_huidig }} |\n{%% endfor %%}{%% endif %%}" % plan}
     acc_md = {"type": "markdown", "title": "Hoe goed voorspelt het model?",
               "content": "{%% set a = states.%s.attributes %%}{{ a.uitleg }}\n\n"
@@ -328,5 +328,14 @@ def _v4_view(r: Resolve, rooms: list[tuple[str, str, str]]) -> dict:
                            "|---|---|---|---|---|---|---|\n{%% for n, k in (a.kamers or {}).items() %%}| {{ n }} | "
                            "{{ k.afgifte_radiator }} | {{ k.verlies_naar_buiten }} | {{ k.uitwisseling_andere_kamers }} | "
                            "{{ k.zon }} | {{ k.traagheid_massa_uur }} | {{ k.fitfout_4u_K }} |\n{%% endfor %%}" % (model, model)}
+    steer = {"type": "entities", "title": "Sturen", "entities": [
+        r("switch", "v4_steer"), {"type": "attribute", "entity": r("switch", "v4_steer"), "attribute": "reden",
+                                  "name": "Status"}]}
+    energy_md = {"type": "markdown", "title": "Gemeten verbruik per dag",
+                 "content": "{%% set a = states.%s.attributes %%}| dag | buiten | gemeten kWh | huidige regeling (model) | uren gestuurd |\n"
+                            "|---|---|---|---|---|\n{%% for d in (a.energie_per_dag or []) | reverse %%}| {{ d.datum[5:] }} | "
+                            "{{ d.buiten_gem }} | {{ d.kwh_gemeten }} | {{ d.kwh_huidige_regeling_model }} | {{ d.uren_gestuurd }} |\n"
+                            "{%% endfor %%}\n_Alleen verwarming (zonder tapwaterondersteuning). Op dagen zonder sturen laat dit zien "
+                            "hoe goed het model het verbruik inschat._" % acc}
     return {"title": "Plan (V4)", "path": "plan", "icon": "mdi:calendar-clock",
-            "cards": [plan_md, vs_chart, acc_md, cop_md, model_md]}
+            "cards": [steer, plan_md, vs_chart, energy_md, acc_md, cop_md, model_md]}

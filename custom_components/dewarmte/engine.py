@@ -162,6 +162,8 @@ class Inputs:
     supply_weight: float = 0.0              # 0..1: hoeveel het kamermodel meetelt t.o.v. de stooklijn
     price_supply_lift: float = 0.0          # K aanvoer die alleen door voorverwarmen op prijs komt
     critical_ok: bool = False
+    plan_on: bool | None = None             # V4-plan stuurt: pomp aan/uit dit uur (None = gewone regeling)
+    plan_supply: float | None = None        # V4-plan stuurt: aanvoertemperatuur dit uur
 
 
 class Engine:
@@ -262,12 +264,22 @@ class Engine:
         if inp.supply_model is not None and w > 0:
             base = curve + w * (inp.supply_model - curve)       # geleerd kamermodel neemt de stooklijn geleidelijk over
         base_load = self.season and ta_eff < (s.vacation_base_below if inp.vacation else s.keep_on_below)
-        want = (self.season and (self.demand or base_load)) or source_support
-        self._trim_update(valves, worst, now, want and self.season)
-        self._learn(now, want and self.season)
+        steer = inp.plan_on is not None
+        if steer:
+            # V4-plan stuurt: aan/uit en aanvoer komen uit het plan; bijsturing en offset leren dan niet mee
+            want = (self.season and (bool(inp.plan_on) or base_load)) or source_support
+        else:
+            want = (self.season and (self.demand or base_load)) or source_support
+        self._trim_update(valves, worst, now, want and self.season and not steer)
+        self._learn(now, want and self.season and not steer)
         boost = ff + self.trim
         target: float | None = None
-        if want:
+        if want and steer:
+            target = inp.plan_supply if inp.plan_supply is not None and inp.plan_on else base + self.offset
+            if source_support:
+                target = max(target, s.dhw_source_supply)
+            target = round(min(max(target, s.min_supply), s.max_supply), 1)
+        elif want:
             target = base + boost + self.offset
             if source_support:
                 target = max(target, s.dhw_source_supply)
@@ -341,6 +353,7 @@ class Engine:
             "room_deficits": {k: round(v, 2) for k, v in eff.items()},
             "supply_target": target, "shortfall": None if shortfall is None else round(shortfall, 1),
             "unit_on_desired": desired_on, "source_support": source_support, "base_load": base_load,
+            "v4_steer": steer,
             "power_mode_desired": mode, "power_mode_name": MODE_NAMES[mode], "power_mode_reason": mode_reason,
             "dhw_setpoint_advice": dhw["target"], "dhw_reason": dhw["reason"], "dhw_recovery": dhw["recovery"],
             "legionella_days": dhw["legionella_days"], "legionella_warning": dhw["legionella_warning"],

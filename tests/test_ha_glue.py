@@ -476,10 +476,31 @@ async def main():
     c.v4.feed(v, d)                                     # meetpunt verzamelen mag niet falen
     print("PASS V4 meekijken:", c.v4.plan_state(), "|", pa["uitleg"][:90])
 
+    # ---- V4 punt 2: sturen met vangnet
+    assert c.v4.steer_now() is None and c.v4.steer_check()[1] == "schakelaar uit"
+    await c.v4.async_set_steer(True)
+    assert c.v4.steer_now() is None and "niet betrouwbaar" in c.v4.steer_check()[1]
+    good = {"model": 0.3, "blijft_gelijk": 0.6}
+    c.v4.scores = [{"datum": f"2026-11-{20 + i}", "1u": good, "4u": good, "12u": good} for i in range(7)]
+    for k in keys:                                      # kamers precies zoals het plan verwacht
+        c.room_info[k]["current"] = c.v4._expected(k, time.time())
+        c.room_info[k]["target"] = c.v4.plan["pi"].targets[0].get(k)
+    st = c.v4.steer_now()
+    assert st is not None and set(st) == {"on", "supply", "charge"}, c.v4.steer_check()
+    inp_ = c._inputs(v, s)
+    assert inp_.plan_on == st["on"] and inp_.plan_offset is None   # prijsplanner staat opzij als V4 stuurt
+    c.room_info[keys[0]]["current"] -= 0.5              # kouder dan voorspeld -> vangnet
+    ok, why = c.v4.steer_check()
+    assert not ok and why.startswith("vangnet"), why
+    assert c.v4.steer_now() is None and c.v4.fallback_until > time.time()
+    assert c.v4.plan_attrs()["stuurt"] is False
+    await c.v4.async_set_steer(False)
+    print("PASS V4 sturen + vangnet:", why)
+
     # ---- dashboard: elke verwijzing moet naar een echte entiteit wijzen
     ids = {("sensor", d.key) for d in sens.SENSORS + sens.EXTRA + sens.COP_SENSORS + sens.V4_SENSORS} | {("binary_sensor", d.key) for d in binm.BINARIES}
     ids |= {("sensor", x.key) for x in regs.RAW if not isinstance(x.bit, int)} | {("binary_sensor", x.key) for x in regs.RAW if isinstance(x.bit, int)}
-    ids |= {("switch", "control"), ("switch", "service_mode"), ("switch", "plan"), ("switch", "vacation"), ("switch", "room_control"), ("datetime", "vacation_return"), ("button", "report_now"), ("button", "disinfect_start"), ("button", "disinfect_stop"), ("button", "week_now"), ("button", "vent_start"), ("button", "vent_stop")}
+    ids |= {("switch", "control"), ("switch", "service_mode"), ("switch", "plan"), ("switch", "vacation"), ("switch", "room_control"), ("switch", "v4_steer"), ("datetime", "vacation_return"), ("button", "report_now"), ("button", "disinfect_start"), ("button", "disinfect_stop"), ("button", "week_now"), ("button", "vent_start"), ("button", "vent_stop")}
     ids |= {("number", f"n{k[0]}_{k[1]}") for k in load("writes").SERVICE}
     bad = []
     def resolve(platform, key):

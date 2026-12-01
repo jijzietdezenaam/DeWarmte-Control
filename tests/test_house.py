@@ -162,3 +162,48 @@ def test_sun_index_day_and_night():
     assert H.sun_index(noon, 52.16, 6.41, 0) > 0.1
     assert H.sun_index(noon, 52.16, 6.41, 100) < H.sun_index(noon, 52.16, 6.41, 0)
     assert H.sun_index(noon + 12 * 3600, 52.16, 6.41, 0) == 0.0
+
+
+def test_plan_shifts_heat_to_warm_hours_and_buffers():
+    """Koude nacht, warme middag: het plan buffert in de warme uren en verbruikt minder dan de huidige regel."""
+    rows = synth()
+    params = {k: H.RoomParams(TRUE[k], 0.1, 1.0, 100) for k in ROOMS}
+    i0 = len(rows) - 96
+    t0 = rows[i0]["t"]
+    hours = []
+    for h in range(24):
+        to = -2 + 12 * max(0.0, math.sin((h - 2) / 12 * math.pi))       # 's middags ~10 °C, 's nachts −2
+        hours.append({"t": t0 + h * 3600, "to": to, "sun": 0.0})
+    temps = {k: 19.3 for k in ROOMS}
+    pi = H.PlanInput(now=t0, rooms=ROOMS, names={k: k for k in ROOMS}, temps=temps, tms=dict(temps), params=params,
+                     emitters={"a": 0.1, "b": 0.1}, targets=[{"a": 19.0, "b": 19.0}] * 24, hours=hours,
+                     curve=[round(34 - 0.5 * h["to"]) for h in hours], caps={"b": 19.5})
+    res = H.make_plan(pi, H.CopMap())
+    assert res["plan"].viol == 0 and res["plan"].kwh_el < res["base"].kwh_el
+    assert any(c > H.CHARGE_K for c in res["charge"])                  # er wordt gebufferd
+    assert max(res["plan"].temps["b"]) <= 19.5 + 0.15                 # maximum van een kamer gerespecteerd
+    assert "buffert" in H.explain(pi, res, H.CopMap())
+
+
+def test_replay_day_measures_energy():
+    rows = synth()
+    for r in rows:
+        for k in ROOMS:
+            r["G_" + k] = 19.0
+        r["curve"] = 32 - 0.5 * r["to"]
+    params = {k: H.RoomParams(TRUE[k], 0.1, 1.0, 100) for k in ROOMS}
+    end = rows[-1]["t"] - 3600
+    e = H.replay_day(rows, ROOMS, params, {"a": 0.1, "b": 0.1}, H.CopMap(), end - 86400, end)
+    assert e and e["kwh_gemeten"] > 0 and e["kwh_huidige_regeling_model"] > 0
+    assert 0.5 < e["kwh_huidige_regeling_model"] / e["kwh_gemeten"] < 2.0
+
+
+def test_odd_drops_are_skipped():
+    rows = synth()
+    i = len(rows) // 2
+    for j in range(i, i + 4):
+        rows[j]["T_a"] -= 1.5                     # raam open
+    bad = H._odd(rows, "a")
+    assert i - 1 in bad and i in bad
+    starts = H._starts(rows, "a", rows[0]["t"], rows[-1]["t"], 1, 16)
+    assert all(not (s <= i <= s + 16) for s in starts)

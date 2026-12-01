@@ -713,7 +713,10 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             st = self.hass.states.get(self.cfg[CONF_PRICE_LEVEL])
             level = st.state if st is not None else None
         need, need_reason = self._dhw_need(v)
+        steer = self.v4.steer_now() if self.control_enabled else None
         return Inputs(
+            plan_on=None if steer is None else steer["on"],
+            plan_supply=None if steer is None else steer["supply"],
             now=time.monotonic(), wall=time.time(), outdoor=outdoor,
             rooms=[self._room(e) for e in self.cfg.get(CONF_ROOMS, [])],
             f_comp=v.get("f_comp"), t_supply=v.get("t_supply"), t_return=v.get("t_return"),
@@ -723,7 +726,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             pomp_t_power_w=v.get("pt_pm_w"), disinfection=v.get("disinfection"),
             price=price, price_level=level, critical_ok=bool(status.get(1, {}).get("ok")),
             price_rank=self.planner.rank_now(time.time()) if self.plan_enabled else None,
-            plan_offset=self._effective_offset() if self._plan_active() else None,
+            plan_offset=self._effective_offset() if self._plan_active() and steer is None else None,
             dhw_need=need, dhw_need_reason=need_reason, vacation=self.vacation_active(time.time()),
             supply_model=self._supply_ema if self.room_control else None,
             supply_weight=self._supply_weight if self.room_control else 0.0)
@@ -1129,8 +1132,11 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             target, t_why = self._room_target(key, cfg, now, home, vac)
             targets[key], temps[key] = target, tr
             ctrl_t = target
-            if target is not None and self.engine.demand and ctl.mode.get(key, "heat") != "off":
-                ctrl_t = target + self.engine.s.charge_k           # pomp draait: kamers laden mee tot doel + marge
+            v4c = self.v4.charge_now()
+            pump_on = self.engine.demand if v4c is None else v4c > 0
+            if target is not None and pump_on and ctl.mode.get(key, "heat") != "off":
+                # pomp draait: kamers laden mee tot doel + marge (V4-plan: tot +1 K in de warme uren)
+                ctrl_t = target + (self.engine.s.charge_k if v4c is None else v4c)
                 if key in p.capped:
                     ctrl_t = min(ctrl_t, max(target, p.s.room_max))
             dec = ctl.decide(key, now, tr, ctrl_t, to, ts_ctrl, flowing)     # setpoint: geen klepgeschuif bij opstarten
