@@ -100,15 +100,21 @@ class Arrivals:
         return now + (arr - h) * 3600
 
     def summary(self) -> dict:
+        """Per weekdag: thuiskomst na een vertrek vóór 12:00 (werk/overdag) en na een vertrek 's middags/avonds."""
         names = ("ma", "di", "wo", "do", "vr", "za", "zo")
+
+        def med(rs):
+            if not rs:
+                return None
+            a = _median([r["arr"] for r in rs])
+            return f"{int(a):02d}:{int(round(a % 1 * 60)) % 60:02d} ({len(rs)}x)"
+
         out = {}
         for wd, n in enumerate(names):
             pool = self._pool(wd)
-            if pool:
-                a = _median([r["arr"] for r in pool])
-                out[n] = f"{int(a):02d}:{int(round(a % 1 * 60)) % 60:02d} ({len(pool)}x)"
-            else:
-                out[n] = None
+            day = [r for r in pool if r["dep"] < 12]
+            eve = [r for r in pool if r["dep"] >= 12]
+            out[n] = {"overdag_weg": med(day), "middag_avond_weg": med(eve)} if pool else None
         return out
 
 

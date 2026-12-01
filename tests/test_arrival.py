@@ -33,7 +33,7 @@ def test_learns_weekday_return_and_ignores_short_trips():
     assert exp is not None and abs(exp - at(21, 17, 20)) < 11 * 60
     assert a.expected(at(21, 20)) is None                           # later dan ooit: geen verwachting
     s = a.summary()
-    assert s["ma"] and s["za"] is None
+    assert s["ma"]["overdag_weg"] and s["za"] is None
     b = A.Arrivals(a.export())
     assert b.rec == a.rec and b.away_since == a.away_since
 

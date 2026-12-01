@@ -345,8 +345,9 @@ def _v4_view(r: Resolve, rooms: list[tuple[str, str, str]]) -> dict:
               "content": "{%% set a = states.%s.attributes %%}Verwacht: **{{ states('%s') }}**"
                          "{%% if a.uitleg %%} · {{ a.uitleg }} · opwarmen vanaf **{{ a.opwarmen_vanaf }}** "
                          "({{ a.opwarmen_uur }} u){%% endif %%}\n\n"
-                         "| dag | meestal thuis |\n|---|---|\n{%% for d, t in (a.thuiskomsten_per_dag or {}).items() %%}"
-                         "| {{ d }} | {{ t or '–' }} |\n{%% endfor %%}"
+                         "| dag | thuis na overdag weg | thuis na avond weg |\n|---|---|---|\n"
+                         "{%% for d, t in (a.thuiskomsten_per_dag or {}).items() %%}"
+                         "| {{ d }} | {{ (t or {}).overdag_weg or '–' }} | {{ (t or {}).middag_avond_weg or '–' }} |\n{%% endfor %%}"
                          "{%% for n, x in (a.afstand or {}).items() %%}\n{{ n }}: {{ x.afstand_km }} km"
                          "{{ ' · richting huis' if x.richting_huis else '' }}{%% endfor %%}" % (arr, arr)}
     return {"title": "Plan (V4)", "path": "plan", "icon": "mdi:calendar-clock",
