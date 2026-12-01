@@ -11,7 +11,7 @@ from .sensor import main_device
 async def async_setup_entry(hass, entry, async_add_entities):
     c = hass.data[DOMAIN][entry.entry_id]
     async_add_entities([ControlSwitch(c, entry), ServiceSwitch(c, entry), PlanSwitch(c, entry), VacationSwitch(c, entry),
-                        RoomControlSwitch(c, entry), V4SteerSwitch(c, entry)])
+                        RoomControlSwitch(c, entry), V4SteerSwitch(c, entry), KidsAwaySwitch(c, entry)])
 
 
 class ControlSwitch(CoordinatorEntity, SwitchEntity):
@@ -185,3 +185,31 @@ class V4SteerSwitch(CoordinatorEntity, SwitchEntity):
 
     async def async_turn_off(self, **kwargs) -> None:
         await self.coordinator.v4.async_set_steer(False)
+
+
+class KidsAwaySwitch(CoordinatorEntity, SwitchEntity):
+    """Kinderen afwezig: kinderkamers (token `kind` in de kamerinstelling) gaan naar hun afwezig-temperatuur.
+    Schakelt alleen handmatig; er is geen automatiek die hem aan- of uitzet."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Kinderen afwezig"
+    _attr_icon = "mdi:human-child"
+
+    def __init__(self, coordinator, entry) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_kids_away"
+        self._attr_device_info = main_device(entry)
+
+    @property
+    def is_on(self) -> bool:
+        return self.coordinator.kids_away
+
+    @property
+    def extra_state_attributes(self):
+        return {"kamers": [r.name for r in self.coordinator.room_cfgs if r.kid]}
+
+    async def async_turn_on(self, **kwargs) -> None:
+        await self.coordinator.async_set_kids_away(True)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        await self.coordinator.async_set_kids_away(False)

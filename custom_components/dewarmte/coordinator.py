@@ -82,6 +82,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
                                     self._capped_rooms())
         self.plan_enabled = True
         self.vacation_on = False             # vakantiemodus (handmatig)
+        self.kids_away = False               # 'Kinderen afwezig' (alleen handmatig)
         self.vacation_return: float | None = None   # epoch terugkomst; None = tot handmatig uit
         self._last_plan = 0.0
         self._last_price_fetch = 0.0
@@ -123,6 +124,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         self.control_enabled = bool(stored.get("control_enabled", True))
         self.plan_enabled = bool(stored.get("plan_enabled", True))
         self.vacation_on = bool(stored.get("vacation_on", False))
+        self.kids_away = bool(stored.get("kids_away", False))
         self.vacation_return = stored.get("vacation_return")
         self.planner = PricePlanner(PlanSettings.from_dict(self.cfg), stored.get("planner"), self.cfg.get(CONF_SCHEDULES),
                                     self._capped_rooms())
@@ -199,7 +201,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
     def _state(self) -> dict:
         return {**self.engine.export_state(), "control_enabled": self.control_enabled,
                 "plan_enabled": self.plan_enabled, "planner": self.planner.export_state(),
-                "vacation_on": self.vacation_on, "vacation_return": self.vacation_return,
+                "vacation_on": self.vacation_on, "vacation_return": self.vacation_return, "kids_away": self.kids_away,
                 "cycles": self.cycles.export_state(), "dhw": self.dhw.export_state(),
                 "week": self.week.export_state(), "last_week": self.last_week,
                 "rooms": self.rooms_ctl.export_state(), "room_control": self.room_control,
@@ -750,6 +752,13 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         start = self.vacation_preheat_from()
         return self.vacation_on and (start is None or now < start)
 
+    async def async_set_kids_away(self, on: bool) -> None:
+        self.kids_away = on
+        self._last_room = 0.0                       # meteen nieuwe kamerdoelen
+        self.v4._last_plan = 0.0                    # en opnieuw plannen
+        await self._store.async_save(self._state())
+        self.async_update_listeners()
+
     async def async_set_vacation(self, on: bool, reason: str = "handmatig") -> None:
         self.vacation_on = on
         self._plan_info = None
@@ -1031,6 +1040,9 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         p = self.planner
         if vac:
             return p.s.vacation_room, "vakantiemodus"
+        kids_away = bool(getattr(cfg, "kid", False) and self.kids_away)
+        if kids_away:
+            home = False                                  # kinderkamer: niemand thuis, ook geen thuiskomst-opwarmen
         man = self.rooms_ctl.manual.get(key)
         if man and now < man[1]:
             return man[0], "handmatig tot " + time.strftime("%H:%M", time.localtime(man[1]))
@@ -1040,7 +1052,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         if cfg.away_day is not None:
             away = 0.0                                    # vaste afwezig-temperatuur: dure stroom mag er nog af (tot min=)
         ret_why = ""
-        ret = None if home else self._return_ts()
+        ret = None if home or kids_away else self._return_ts()
         if ret is not None and now < ret + 3600:
             if now >= ret - p.s.return_preheat_h * 3600:
                 home, ret_why = True, " (opwarmen voor thuiskomst " + time.strftime("%H:%M", time.localtime(ret)) + ")"
@@ -1076,6 +1088,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             why = f"{why} (koud buiten: {day:g}/{night:g})"
         if cfg.floor is not None and target is not None and target < cfg.floor:
             target, why = cfg.floor, f"{why}, minimum {cfg.floor:g}"
+        if kids_away:
+            why = f"{why} (kinderen afwezig)"
         return target, why + ret_why
 
     async def _room_step(self, v: dict) -> None:

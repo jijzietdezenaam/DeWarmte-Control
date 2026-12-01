@@ -190,3 +190,10 @@ def test_no_blind_valve_after_restart():
     assert d["write"] is False and ctl.state["climate.finn"].u is None
     d = ctl.decide("climate.finn", 1_800_000_060.0, 18.0, 19.0, 5.0, 35.0, True)   # wel: gewoon regelen
     assert d["write"] is True
+
+
+def test_parse_kid_token():
+    cfg = parse_room_config(
+        "climate.k | Klein | s.t | c.t | n.o | n.c | 18,5 | 18,5 | afwezig=1 | kind\n"
+        "climate.g | Groot | s.t | c.t | n.o | n.c | 18,5 | 18,5 | kind=nee")
+    assert cfg[0].kid is True and cfg[0].away == 1.0 and cfg[1].kid is False

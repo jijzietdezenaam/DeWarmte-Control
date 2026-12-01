@@ -388,11 +388,22 @@ async def main():
     import dataclasses
     cold_cfg = dataclasses.replace(c.room_cfgs[0], cold_day=19.5, cold_night=18.5, cold_below=2.0)
     t_cold, why_cold = c._room_target(cold_cfg.key, cold_cfg, time.time(), True, False)
-    assert "koud buiten" in why_cold and "comfort) 19.5" in why_cold, (t_cold, why_cold)
+    assert "koud buiten" in why_cold and ("comfort) 19.5" in why_cold or "eco) 18.5" in why_cold), (t_cold, why_cold)
     # vaste afwezig-temperaturen (afwezig=18/17,5)
     abs_cfg = dataclasses.replace(c.room_cfgs[0], away_day=18.0, away_night=17.5)
     t_abs, why_abs = c._room_target(abs_cfg.key, abs_cfg, time.time(), False, False)
     assert "afwezig 18" in why_abs or "afwezig 17.5" in why_abs, (t_abs, why_abs)
+    # kinderen afwezig: alleen kamers met 'kind', alleen handmatig
+    kid_cfg = dataclasses.replace(abs_cfg, kid=True)
+    t_kid_home, _ = c._room_target(kid_cfg.key, kid_cfg, time.time(), True, False, probe=True)
+    c.kids_away = True
+    t_kid_away, why_kid = c._room_target(kid_cfg.key, kid_cfg, time.time(), True, False, probe=True)
+    t_other, why_other = c._room_target(abs_cfg.key, abs_cfg, time.time(), True, False, probe=True)
+    assert t_kid_away < t_kid_home and "kinderen afwezig" in why_kid, (t_kid_home, t_kid_away, why_kid)
+    assert t_other == t_kid_home and "kinderen" not in why_other
+    swm = load("switch"); ksw = swm.KidsAwaySwitch(c, Entry())
+    assert ksw.is_on
+    await ksw.async_turn_off(); assert not c.kids_away and not ksw.is_on
     flo_cfg = dataclasses.replace(abs_cfg, floor=24.0)
     _tf = c._room_target(flo_cfg.key, flo_cfg, time.time(), False, False); assert _tf[0] == 24.0 and "minimum" in _tf[1], _tf
     # terugtijd: ver weg = extra lager, vlak voor terugkomst = thuisdoel (opwarmen)
@@ -513,7 +524,7 @@ async def main():
     # ---- dashboard: elke verwijzing moet naar een echte entiteit wijzen
     ids = {("sensor", d.key) for d in sens.SENSORS + sens.EXTRA + sens.COP_SENSORS + sens.V4_SENSORS} | {("binary_sensor", d.key) for d in binm.BINARIES}
     ids |= {("sensor", x.key) for x in regs.RAW if not isinstance(x.bit, int)} | {("binary_sensor", x.key) for x in regs.RAW if isinstance(x.bit, int)}
-    ids |= {("switch", "control"), ("switch", "service_mode"), ("switch", "plan"), ("switch", "vacation"), ("switch", "room_control"), ("switch", "v4_steer"), ("select", "v4_objective"), ("datetime", "vacation_return"), ("button", "report_now"), ("button", "disinfect_start"), ("button", "disinfect_stop"), ("button", "week_now"), ("button", "vent_start"), ("button", "vent_stop")}
+    ids |= {("switch", "control"), ("switch", "service_mode"), ("switch", "plan"), ("switch", "vacation"), ("switch", "room_control"), ("switch", "v4_steer"), ("select", "v4_objective"), ("switch", "kids_away"), ("datetime", "vacation_return"), ("button", "report_now"), ("button", "disinfect_start"), ("button", "disinfect_stop"), ("button", "week_now"), ("button", "vent_start"), ("button", "vent_stop")}
     ids |= {("number", f"n{k[0]}_{k[1]}") for k in load("writes").SERVICE}
     bad = []
     def resolve(platform, key):

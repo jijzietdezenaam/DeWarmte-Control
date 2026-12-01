@@ -49,6 +49,7 @@ class RoomCfg:
     away_day: float | None = None    # vaste afwezig-temperaturen (afwezig=18/17,5) i.p.v. een verlaging
     away_night: float | None = None
     floor: float | None = None       # absoluut minimum kamerdoel (min=17,5), ook bij dure stroom
+    kid: bool = False                # kinderkamer: volgt de schakelaar 'Kinderen afwezig' (token `kind`)
 
 
 def _num(text: str) -> float:
@@ -61,7 +62,8 @@ def parse_room_config(text: str | None) -> list[RoomCfg]:
 
     Na de nachttemperatuur mogen in willekeurige volgorde komen: een fan-entiteit (`fan.…`),
     `afwezig=K` (zoveel lager als niemand thuis is) of `afwezig=DAG/NACHT` (vaste temperaturen als niemand thuis is), `min=T` (absoluut minimum), `duur=K` (max. zoveel lager bij dure stroom) en
-    `koud=DAG/NACHT@BUITEN` (ander dag/nachtdoel als het buiten op of onder BUITEN °C is).
+    `koud=DAG/NACHT@BUITEN` (ander dag/nachtdoel als het buiten op of onder BUITEN °C is) en `kind`
+    (kinderkamer: gaat naar afwezig zolang de schakelaar 'Kinderen afwezig' aan staat).
     """
     out: list[RoomCfg] = []
     for line in (text or "").replace(";", "\n").splitlines():
@@ -73,12 +75,15 @@ def parse_room_config(text: str | None) -> list[RoomCfg]:
         except ValueError:
             continue
         fan = away = price = cday = cnight = cbelow = aday = anight = floor = None
+        kid = False
         for extra in p[8:]:
             key, _, val = extra.partition("=")
             key = key.strip().lower()
             try:
                 if extra.startswith("fan."):
                     fan = extra
+                elif key in ("kind", "kid", "kinderkamer") and val.strip().lower() not in ("nee", "no", "0", "uit"):
+                    kid = True
                 elif key in ("afwezig", "away") and val and "/" in val:
                     a_, _, b_ = val.partition("/")
                     aday, anight = _num(a_), _num(b_) if b_.strip() else _num(a_)
@@ -97,7 +102,7 @@ def parse_room_config(text: str | None) -> list[RoomCfg]:
             except ValueError:
                 continue
         out.append(RoomCfg(p[0], p[1] or p[0], p[2], p[3], p[4], p[5], day, night, fan, away, price,
-                           cday, cnight, cbelow, aday, anight, floor))
+                           cday, cnight, cbelow, aday, anight, floor, kid))
     return out
 
 
