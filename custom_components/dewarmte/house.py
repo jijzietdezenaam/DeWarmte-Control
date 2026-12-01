@@ -542,6 +542,8 @@ class PlanInput:
     max_supply: float = 40.0
     silent: bool = True
     caps: dict[str, float] = field(default_factory=dict)    # maximale kamertemperatuur (bijv. slaapkamers 19)
+    soft: set[str] = field(default_factory=set)             # kamers met een minder betrouwbare sensor (TRV-sensor)
+    above_curve: float = 2.0                                # aanvoer nooit meer dan zoveel boven de stooklijn
 
 
 @dataclass
@@ -622,10 +624,11 @@ def simulate_plan(pi: PlanInput, cop: CopMap, supply: list[float | None], baseli
                     worst[k] = max(worst[k], d)
                     allowed = max(DEFICIT_MAX, init[k] - RECOVER_K_H * elapsed)
                     below[k] = below[k] + h if d > 0.05 else 0.0
+                    wgt = 0.2 if k in pi.soft else 1.0
                     if d > allowed:
-                        viol += (d - allowed) * h * 10
+                        viol += (d - allowed) * h * 10 * wgt
                     if below[k] > max(BELOW_MAX_H, init[k] / RECOVER_K_H + BELOW_MAX_H):
-                        viol += h * 2
+                        viol += h * 2 * wgt
             if ts is not None and q > 0:
                 c = cop.cop(to, ts, pi.silent)
                 q_hour += q * h
@@ -657,15 +660,18 @@ def make_plan(pi: PlanInput, cop: CopMap, passes: int = 3, budget_s: float = 20.
 
     best_c, best_r = cost(supply, charge)
 
+    def top(j):
+        return min(pi.max_supply, pi.curve[j] + pi.above_curve)
+
     def opts_for(j):
         cur = supply[j]
         centre = cur if cur is not None else pi.curve[j]
         out = [(None, CHARGE_K)]
         for d in (-4, -2, -1, 0, 1, 2, 4):
-            ts = _clip(round(centre + d), pi.min_supply, pi.max_supply)
+            ts = _clip(round(centre + d), pi.min_supply, top(j))
             for ch in (CHARGE_K, CHARGE_HIGH):
                 out.append((ts, ch))
-        out.append((_clip(round(pi.curve[j]), pi.min_supply, pi.max_supply), CHARGE_K))
+        out.append((_clip(round(pi.curve[j]), pi.min_supply, top(j)), CHARGE_K))
         return list(dict.fromkeys(out))
 
     for _ in range(passes):
@@ -689,11 +695,11 @@ def make_plan(pi: PlanInput, cop: CopMap, passes: int = 3, budget_s: float = 20.
             for j in range(max(0, k - 12), k):
                 if pi.hours[j]["to"] <= pi.hours[k]["to"] + 0.5:
                     continue
-                ts_j = supply[j] if supply[j] is not None else _clip(round(pi.curve[j]), pi.min_supply, pi.max_supply)
+                ts_j = supply[j] if supply[j] is not None else _clip(round(pi.curve[j]), pi.min_supply, top(j))
                 for extra in (0, 1, 2):
                     sp, cg = supply[:], charge[:]
                     sp[k], cg[k] = None, CHARGE_K
-                    sp[j], cg[j] = _clip(ts_j + extra, pi.min_supply, pi.max_supply), CHARGE_HIGH
+                    sp[j], cg[j] = _clip(ts_j + extra, pi.min_supply, top(j)), CHARGE_HIGH
                     c, r = cost(sp, cg)
                     if c < best_c - 1e-4:
                         supply, charge, best_c, best_r, improved = sp, cg, c, r, True

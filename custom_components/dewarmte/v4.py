@@ -288,8 +288,16 @@ class V4:
             return
         self.forecast = hours
         c, s = self.c, self.c.settings
-        temps = {k: i.get("current") for k, i in c.room_info.items()}
         rows = self.samples.rows
+        temps = {k: (c.room_info.get(k) or {}).get("current") for k in self.rooms}
+        last = rows[-1] if rows else {}
+        for k in self.rooms:                          # net opgestart of sensor even stil: laatste kwartierwaarde
+            if temps[k] is None:
+                temps[k] = last.get("T_" + k)
+        if sum(1 for t in temps.values() if t is not None) < len(self.rooms):
+            self.status = "wachten op alle kamertemperaturen"
+            self._last_plan = now - PLAN_EVERY_S + 120
+            return
         tms = {}
         for k in self.rooms:
             p = self.params.get(k)
@@ -301,7 +309,8 @@ class V4:
                          tms=tms, params=self.params, emitters=self.emitters,
                          targets=[self._targets(h["t"] + 1800) for h in hours], hours=hours, curve=curve,
                          min_supply=s.min_supply, max_supply=min(s.max_supply, 40.0), silent=True,
-                         caps={k: c.planner.s.room_max for k in self.rooms if k in c.planner.capped})
+                         caps={k: c.planner.s.room_max for k in self.rooms if k in c.planner.capped},
+                         soft={k for k in self.rooms if k in c.trv_rooms})
         res = await self.hass.async_add_executor_job(H.make_plan, pi, self.cop)
         self.plan = {"pi": pi, "res": res, "t": now, "uitleg": H.explain(pi, res, self.cop)}
         self.status = "klaar"
