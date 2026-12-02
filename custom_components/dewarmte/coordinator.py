@@ -23,6 +23,7 @@ from .arrival import Approach, Arrivals, distance_km, effective_return
 from .calibration import Calibration
 from .pomp_t import PtCop, effective_rank
 from .degreedays import DegreeDays
+from .digest import Digest, quiet
 from . import registers as R
 from .bus import ModbusBus, ModbusError, ModbusTimeout, read_registers
 from .const import (CONF_CAPPED, CONF_ROOM_CFG, CONF_COLD_EXCLUDE, CONF_DOWN_TOPIC, CONF_NOTIFY, CONF_OUTDOOR, CONF_PRESENCE, CONF_PERSONS, CONF_RETURN, CONF_PRICE_SERVICE, CONF_SCHEDULES, CONF_PRICE, CONF_PRICE_LEVEL, CONF_ROOMS, CONF_TRV_ROOMS,
@@ -94,6 +95,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         self.calib = Calibration()           # sensorkalibratie (V4 punt 8)
         self.ptcop = PtCop()                 # COP van Pomp T (V4 punt 9)
         self.gd = DegreeDays()               # kWh per graaddag (V4 punt 10)
+        self.digest = Digest()               # dagoverzicht niet-urgente meldingen (V4 punt 11)
+        self._unsub_min = None
         self.dhw_eff: dict = {}
         self.dhw_eff_hours: list[float] = []
         self.calib_msg = ""
@@ -154,6 +157,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         self.calib = Calibration(stored.get("calib"))
         self.ptcop = PtCop(stored.get("ptcop"))
         self.gd = DegreeDays(stored.get("gd"))
+        self.digest = Digest(stored.get("digest"))
         self._persons = sorted(self.cfg.get(CONF_PERSONS) or self.hass.states.async_entity_ids("person"))
         if self._persons and self.cfg.get("arrival_learn", True):
             self._unsub_pers = async_track_state_change_event(self.hass, self._persons, self._on_person)
@@ -174,6 +178,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             self.hass, self.cfg[CONF_UP_TOPIC], self._on_message, 0, encoding=None)
         self._unsub_time = async_track_time_change(self.hass, self._on_hour, minute=0, second=15)
         self._unsub_week = async_track_time_change(self.hass, self._on_week, hour=19, minute=0, second=30)
+        self._unsub_min = async_track_time_change(self.hass, self._on_minute, second=40)
         start_bg = getattr(self.hass, "async_create_background_task", None)
         if start_bg:
             start_bg(self.async_cleanup_old_discovery(), "dewarmte_mqtt_opruimen")
@@ -215,13 +220,13 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         return len(found)
 
     async def async_shutdown(self) -> None:
-        for unsub in (self._unsub, self._unsub_time, self._unsub_week, self._unsub_occ, self._unsub_pers):
+        for unsub in (self._unsub, self._unsub_time, self._unsub_week, self._unsub_occ, self._unsub_pers, self._unsub_min):
             if unsub:
                 try:
                     unsub()
                 except ValueError:          # al afgemeld (afsluiten wordt soms twee keer aangeroepen)
                     pass
-        self._unsub = self._unsub_time = self._unsub_week = self._unsub_occ = self._unsub_pers = None
+        self._unsub = self._unsub_time = self._unsub_week = self._unsub_occ = self._unsub_pers = self._unsub_min = None
         await self._store.async_save(self._state())
         await self.v4._store.async_save(self.v4._export())
         await super().async_shutdown()
@@ -238,7 +243,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         return {**self.engine.export_state(), "control_enabled": self.control_enabled,
                 "plan_enabled": self.plan_enabled, "planner": self.planner.export_state(),
                 "vacation_on": self.vacation_on, "vacation_return": self.vacation_return, "kids_away": self.kids_away,
-                "occ": self.occ.export(), "arrivals": self.arrivals.export(), "calib": self.calib.export(), "ptcop": self.ptcop.export(), "gd": self.gd.export(),
+                "occ": self.occ.export(), "arrivals": self.arrivals.export(), "calib": self.calib.export(), "ptcop": self.ptcop.export(), "gd": self.gd.export(), "digest": self.digest.export(),
                 "cycles": self.cycles.export_state(), "dhw": self.dhw.export_state(),
                 "week": self.week.export_state(), "last_week": self.last_week,
                 "rooms": self.rooms_ctl.export_state(), "room_control": self.room_control,
@@ -535,6 +540,33 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         except Exception as err:  # noqa: BLE001 - een melding mag de regeling nooit stoppen
             _LOGGER.warning("Melding via notify.%s mislukt: %s", svc, err)
 
+    async def _on_minute(self, _now=None) -> None:
+        now = time.time()
+        if self.digest.due(now, self.planner.s.report_time):
+            await self.async_send_daily()
+
+    async def async_send_daily(self) -> None:
+        """Dagelijks overzicht op de telefoon (V4 punt 11)."""
+        now = time.time()
+        yday = time.strftime("%Y-%m-%d", time.localtime(now - 86400))
+        lines = []
+        d = self.gd.days.get(yday)
+        if d:
+            r = d["kwh"] / d["gd"] if d["gd"] >= 1 else None
+            lines.append(f"Gisteren: {d['kwh']:.1f} kWh verwarming bij {d['gd']:.1f} graaddagen"
+                         + (f" ({r:.2f} kWh/graaddag)" if r else "") + f", buiten gem. {d['to']:.1f} °C")
+        r4 = self.gd.state(now)
+        if r4 is not None:
+            lines.append(f"Laatste 4 weken: {r4:.2f} kWh per graaddag")
+        top = _f(self._last_values.get("dhw_top"))
+        if top is not None:
+            lines.append(f"Tapwater nu {top:.0f} °C")
+        title, text = self.digest.build(now, lines)
+        persistent_notification.async_create(self.hass, text, title=title, notification_id="dewarmte_dagoverzicht")
+        await self._notify(title, text)
+        self.digest.sent(now)
+        await self._store.async_save(self._state())
+
     async def _on_hour(self, _now=None) -> None:
         await self.async_send_report()
 
@@ -606,7 +638,10 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
                                     {"AO": v.get("ao_hm_error") if (v.get("f_comp") or 0) > 0 else 0,
                                      "T": v.get("pt_hm_error") if (v.get("pt_pm_w") or 0) >= 100 else 0})
                                     # warmtemeter zonder flow (pomp stil) geeft altijd een foutcode: dan niet melden
-        for kind, text in events:
+        frost = {"aanvoer": _f(v.get("t_supply")), "retour": _f(v.get("t_return"))}
+        frost.update({i["name"]: i.get("current") for i in self.room_info.values()})
+        events = list(events) + self.alerts.frost(time.monotonic(), frost)
+        for kind, text, key in events:
             title = "DeWarmte: hersteld" if kind == "hersteld" else "DeWarmte: let op"
             self.last_alerts = (self.last_alerts + [{"tijd": time.strftime("%d-%m %H:%M"), "soort": kind,
                                                      "tekst": text}])[-20:]
@@ -614,7 +649,12 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
                 self.week.alerts += 1
             _LOGGER.warning("%s: %s", title, text)
             persistent_notification.async_create(self.hass, text, title=title, notification_id="dewarmte_melding")
-            await self._notify(title, text, urgent=kind == "melding")
+            # V4 punt 11: storing, huis koelt af en vorst meteen (ook 's nachts); de rest in het dagoverzicht
+            urgent = key in ("modbus", "fault_ao", "fault_pt", "frost") or key.startswith("cold:")
+            if urgent and (kind == "melding" or not quiet(wall)):
+                await self._notify(title, text, urgent=kind == "melding")
+            else:
+                self.digest.add(wall, text if kind == "melding" else "Hersteld: " + text)
         el = None
         if v.get("ao_pm_w") is not None or v.get("pt_pm_w") is not None:
             el = (v.get("ao_pm_w") or 0) + (v.get("pt_pm_w") or 0)
@@ -667,15 +707,13 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             text = "Problemen:\n" + "\n".join(f"  ⚠️ {p_}" for p_ in problems) + "\n\n" + text
         self.last_report = {"titel": title, "tekst": text, "problemen": problems, **data}
         persistent_notification.async_create(self.hass, text, title=title, notification_id="dewarmte_uurrapport")
-        if force and not problems:
+        if force:
             await self._notify(title, text)
-        elif problems:
-            # telefoon: alleen als er iets mis is, kort
-            d = self._last_decision or {}
-            ctx = (f"Buiten {d.get('outdoor_used', '–')} °C, aanvoer {self._last_values.get('t_supply', '–')} °C"
-                   f" (doel {d.get('supply_target', '–')} °C)")
-            await self._notify(f"DeWarmte: {len(problems)} probleem" + ("" if len(problems) == 1 else "en"),
-                               "\n".join(problems[:4]) + f"\n{ctx}")
+        else:
+            # V4 punt 11: niet elk uur naar de telefoon, maar verzamelen voor het dagoverzicht
+            for p_ in problems:
+                if not p_.startswith("Regeling staat UIT"):
+                    self.digest.add(now_, p_)
         self.report.reset(self._last_values)
         self.async_update_listeners()
 

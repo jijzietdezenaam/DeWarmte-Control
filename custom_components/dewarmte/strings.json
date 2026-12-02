@@ -80,6 +80,7 @@
           "night_start": "Night setback from (hh:mm)",
           "morning_weekday": "Weekday morning from (hh:mm)",
           "morning_weekend": "Weekend morning from (hh:mm)",
+          "report_time": "Daily overview on phone at (hh:mm)",
           "presence_entity": "Presence (on = someone home)",
           "arrival_persons": "People for arrival and distance (empty = everyone)",
           "return_entity": "Expected return (input_datetime, optional)",

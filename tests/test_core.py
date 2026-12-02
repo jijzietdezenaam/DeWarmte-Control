@@ -484,16 +484,24 @@ def test_alerts_modbus_once_and_recovery():
     assert ev and ev[0][0] == "hersteld" and not a.active
 
 def test_alerts_room_cold_waits_after_target_step():
+    """V4 punt 11: 'huis koelt af' = > 1,5 K onder doel én dalend, 1 uur lang; doel omhoog gunt opwarmtijd."""
     a = ins.Alerts()
     room = lambda cur, tgt: [{"id": "climate.x", "name": "X", "current": cur, "target": tgt, "heating": True}]
     a.update(0, True, False, "", False, "", room(19.0, 19.5))
-    a.update(3600, True, False, "", False, "", room(18.9, 21.0))                # doel omhoog: tijd gunnen
-    assert a.update(3600 + 7000, True, False, "", False, "", room(19.5, 21.0)) == []
-    ev = a.update(3600 + 7300, True, False, "", False, "", room(19.5, 21.0))
-    assert ev and "te koud" in ev[0][1], ev
+    a.update(600, True, False, "", False, "", room(18.9, 21.0))                 # doel omhoog: tijd gunnen
+    assert a.update(1200, True, False, "", False, "", room(19.3, 21.0)) == []   # stijgt: geen melding
+    t, cur, ev = 1200, 19.3, []
+    while t < 1200 + 3 * 3600 and not ev:
+        t += 600
+        cur -= 0.05                                                              # koelt langzaam af
+        ev = a.update(t, True, False, "", False, "", room(cur, 21.0))
+    assert ev and "koelt af" in ev[0][1] and ev[0][2] == "climate.x" or ev[0][2] == "cold:climate.x", ev
     off = [{"id": "climate.y", "name": "Y", "current": 15, "target": 20, "heating": False}]
     a.update(0, True, False, "", False, "", off)
     assert a.update(9000, True, False, "", False, "", off) == []
+    fr = a.frost(0, {"aanvoer": 6.0, "X": 19.0})
+    assert fr == [] and a.frost(301, {"aanvoer": 6.0})[0][2] == "frost"
+
 
 def test_cycle_counter_starts():
     c = ins.CycleCounter()

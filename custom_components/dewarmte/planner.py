@@ -30,6 +30,7 @@ class PlanSettings:
     night_start: str = "23:00"
     morning_weekday: str = "05:00"
     morning_weekend: str = "07:00"
+    report_time: str = "07:30"      # dagelijks overzicht van niet-urgente meldingen (V4 punt 11)
     override_max_h: float = 3.0     # handmatige wijziging respecteren tot het volgende blok, max. zo lang
     lead_min: float = 30.0          # warme periode zoveel eerder beginnen (opwarmtijd)
     dhw_rank_max: float = 0.10      # goedkoopste 10 % van het komende etmaal: boiler naar maximum

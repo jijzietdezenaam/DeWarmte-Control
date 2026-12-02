@@ -80,6 +80,7 @@
           "night_start": "Nachtverlaging vanaf (uu:mm)",
           "morning_weekday": "Ochtend werkdag vanaf (uu:mm)",
           "morning_weekend": "Ochtend weekend vanaf (uu:mm)",
+          "report_time": "Dagoverzicht op telefoon om (uu:mm)",
           "presence_entity": "Aanwezigheid (aan = iemand thuis)",
           "arrival_persons": "Personen voor thuiskomst en afstand (leeg = iedereen)",
           "return_entity": "Verwachte terugkomst (input_datetime, optioneel)",

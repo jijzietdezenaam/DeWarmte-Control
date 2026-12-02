@@ -484,12 +484,16 @@ async def main():
     assert last[2]["temperature"] == c.room_info["climate.woonkamer"]["target"], last   # teruggeven: kamerdoel
     print("PASS kamerregeling:", {k: (i["valve"], i["target"], i["valve_reason"][:40]) for k, i in c.room_info.items()})
 
-    # ---- uurrapport: telefoon alleen bij problemen
+    # ---- uurrapport: niet meer elk uur naar de telefoon, problemen gaan naar het dagoverzicht (V4 punt 11)
     n0 = sum(1 for x in Hass.services.calls if x[0] == "notify")
     await c.async_send_report()
     probs = c.last_report["problemen"]
     n1 = sum(1 for x in Hass.services.calls if x[0] == "notify")
-    assert (n1 > n0) == bool(probs), (probs, n0, n1)
+    assert n1 == n0 and (bool(c.digest.items) or not probs), (probs, n0, n1)
+    c.digest.last_sent = None
+    await c.async_send_daily()
+    n2 = sum(1 for x in Hass.services.calls if x[0] == "notify")
+    assert n2 == n1 + 1 and not c.digest.items and c.digest.last_sent
     c.report.sample_rooms({"k": {"name": "Woonkamer", "current": 17.0, "target": 18.5}})
     c.report.actions.append({"ok": False, "name": "klep Finn", "new": "0 %", "error": "MAC_NO_ACK", "time": "x", "old": "?"})
     probs = c.report.problems({}, True, 5, ["Finn"], 45)

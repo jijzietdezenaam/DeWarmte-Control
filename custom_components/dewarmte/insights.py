@@ -40,8 +40,9 @@ def _hm(slot: int, minutes: int = 30) -> str:
 class AlertSettings:
     modbus_min: float = 10.0       # zo lang geen verse kritieke data
     fault_min: float = 2.0         # storing zo lang actief
-    cold_k: float = 1.0            # kamer zoveel onder doel
-    cold_h: float = 2.0            # ... zo lang
+    cold_k: float = 1.5            # kamer zoveel onder doel én dalend (huis koelt af) ...
+    cold_h: float = 1.0            # ... zo lang
+    frost_c: float = 8.0           # vorstgevaar: aanvoer, retour of kamer onder deze temperatuur
     rearm_min: float = 30.0        # zo lang weer normaal voordat dezelfde melding opnieuw kan
 
 
@@ -56,6 +57,7 @@ class Alerts:
         self._target: dict[str, float] = {}     # laatste kamerdoel (stap omhoog = timer opnieuw)
         self.count = 0
         self.active: dict[str, str] = {}
+        self._hist: dict[str, list[tuple[float, float]]] = {}   # kamertemperatuur laatste ~1,5 uur
 
     def _eval(self, key: str, cond: bool, hold_s: float, now: float, text: str,
               recover: str | None, out: list[tuple[str, str]]) -> None:
@@ -66,13 +68,13 @@ class Alerts:
                 self._fired[key] = now
                 self.active[key] = text
                 self.count += 1
-                out.append(("melding", text))
+                out.append(("melding", text, key))
             return
         self._since.pop(key, None)
         if key in self._fired:
             t1 = self._clear.setdefault(key, now)
             if recover and key in self.active and now - t1 >= 120:
-                out.append(("hersteld", recover))
+                out.append(("hersteld", recover, key))
             if now - t1 >= 120:
                 self.active.pop(key, None)
             if now - t1 >= self.s.rearm_min * 60:
@@ -104,10 +106,26 @@ class Alerts:
                 if old is not None and tgt > old + 0.05:
                     self._since.pop(key, None)        # doel omhoog gezet: eerst opwarmtijd gunnen
                 self._target[key] = tgt
-            cold = bool(r.get("heating")) and cur is not None and tgt is not None and tgt - cur > s.cold_k
+            hist = self._hist.setdefault(key, [])
+            if cur is not None:
+                hist.append((now, cur))
+            hist[:] = [p for p in hist if now - p[0] <= 5400]
+            old = [p for p in hist if now - p[0] >= 3000]
+            falling = bool(old) and cur is not None and cur < old[-1][1] - 0.1
+            cold = bool(r.get("heating")) and cur is not None and tgt is not None and tgt - cur > s.cold_k \
+                and (falling or key in self._fired)
             self._eval(key, cold, s.cold_h * 3600, now,
-                       f"{r['name']} blijft te koud: {cur:.1f} °C bij doel {tgt:.1f} °C (al {s.cold_h:g} uur)."
-                       if cold else "", None, out)
+                       f"Huis koelt af: {r['name']} {cur:.1f} °C bij doel {tgt:.1f} °C en dalend."
+                       if cold else "", f"{r['name']} warmt weer op.", out)
+        return out
+
+    def frost(self, now: float, temps: dict[str, float | None]) -> list[tuple[str, str, str]]:
+        """Vorstgevaar: een gemeten temperatuur (aanvoer, retour, kamers) onder frost_c, 5 minuten lang."""
+        out: list = []
+        low = {k: v for k, v in temps.items() if v is not None and v < self.s.frost_c}
+        txt = ", ".join(f"{k} {v:.1f} °C" for k, v in low.items())
+        self._eval("frost", bool(low), 300, now, f"VORSTGEVAAR: {txt}. Controleer de warmtepomp en de leidingen.",
+                   "Geen vorstgevaar meer.", out)
         return out
 
 

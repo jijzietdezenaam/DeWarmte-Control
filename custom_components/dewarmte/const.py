@@ -63,4 +63,4 @@ PLAN_FIELDS = {
     "vacation_preheat_h": (0, 24, 1, "Vakantiemodus: zoveel uur vóór terugkomst opwarmen", "Vacation mode: preheat hours before return"),
 }
 PLAN_TIMES = {"night_start": "Nachtverlaging vanaf (uu:mm)", "morning_weekday": "Ochtend werkdag vanaf (uu:mm)",
-              "morning_weekend": "Ochtend weekend vanaf (uu:mm)"}
+              "morning_weekend": "Ochtend weekend vanaf (uu:mm)", "report_time": "Dagoverzicht op telefoon om (uu:mm)"}
