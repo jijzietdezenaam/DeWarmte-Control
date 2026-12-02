@@ -1,7 +1,7 @@
 """Constanten (geen Home Assistant-imports, zodat ze ook los te testen zijn)."""
 DOMAIN = "dewarmte"
 VERSION = "3.9.5"
-PLATFORMS = ["sensor", "binary_sensor", "switch", "button", "number", "datetime", "climate", "select"]
+PLATFORMS = ["sensor", "binary_sensor", "switch", "button", "number", "datetime", "climate", "select", "text"]
 
 CONF_UP_TOPIC = "up_topic"
 CONF_DOWN_TOPIC = "down_topic"

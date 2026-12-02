@@ -350,5 +350,20 @@ def _v4_view(r: Resolve, rooms: list[tuple[str, str, str]]) -> dict:
                          "| {{ d }} | {{ (t or {}).overdag_weg or '–' }} | {{ (t or {}).middag_avond_weg or '–' }} |\n{%% endfor %%}"
                          "{%% for n, x in (a.afstand or {}).items() %%}\n{{ n }}: {{ x.afstand_km }} km"
                          "{{ ' · richting huis' if x.richting_huis else '' }}{%% endfor %%}" % (arr, arr)}
+    gdd = r("sensor", "v4_degreedays")
+    gd_md = {"type": "markdown", "title": "Verbruik per graaddag",
+             "content": "{%% set a = states.%s.attributes %%}{%% set f = a.voorspelling or {} %%}"
+                        "Laatste 4 weken: **{{ states('%s') }} kWh per graaddag** · dit stookseizoen: "
+                        "{{ a.dit_stookseizoen or '–' }}\n\n"
+                        "{%% if f %%}Verwacht rest van het seizoen: **{{ f.kwh_rest_seizoen }} kWh**"
+                        "{%% if f.kosten_rest_seizoen_eur %%} (± € {{ f.kosten_rest_seizoen_eur }}){%% endif %%}"
+                        " · seizoen totaal ± {{ f.kwh_seizoen_verwacht }} kWh\n\n{%% endif %%}"
+                        "| week | kWh/gd |\n|---|---|\n{%% for w, x in (a.per_week or {}).items() %%}"
+                        "| {{ w }} | {{ x or '–' }} |\n{%% endfor %%}"
+                        "{%% for m in a.aanpassingen or [] %%}\n**{{ m.datum }} {{ m.aanpassing }}:** "
+                        "{{ m.kwh_per_gd_ervoor or '–' }} → {{ m.kwh_per_gd_erna or '–' }}"
+                        "{{ (' (' ~ m.verschil_pct ~ ' %%)') if m.verschil_pct is not none else '' }}{%% endfor %%}"
+                        % (gdd, gdd)}
+    mark = {"type": "entities", "entities": [r("text", "v4_mark")]}
     return {"title": "Plan (V4)", "path": "plan", "icon": "mdi:calendar-clock",
-            "cards": [steer, plan_md, arr_md, vs_chart, energy_md, acc_md, cop_md, model_md]}
+            "cards": [steer, plan_md, arr_md, gd_md, mark, vs_chart, energy_md, acc_md, cop_md, model_md]}

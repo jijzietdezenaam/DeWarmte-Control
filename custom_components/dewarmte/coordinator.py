@@ -22,6 +22,7 @@ from .occupancy import Occupancy, parse as parse_occupancy
 from .arrival import Approach, Arrivals, distance_km, effective_return
 from .calibration import Calibration
 from .pomp_t import PtCop, effective_rank
+from .degreedays import DegreeDays
 from . import registers as R
 from .bus import ModbusBus, ModbusError, ModbusTimeout, read_registers
 from .const import (CONF_CAPPED, CONF_ROOM_CFG, CONF_COLD_EXCLUDE, CONF_DOWN_TOPIC, CONF_NOTIFY, CONF_OUTDOOR, CONF_PRESENCE, CONF_PERSONS, CONF_RETURN, CONF_PRICE_SERVICE, CONF_SCHEDULES, CONF_PRICE, CONF_PRICE_LEVEL, CONF_ROOMS, CONF_TRV_ROOMS,
@@ -92,6 +93,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         self.arrivals = Arrivals()           # geleerde thuiskomst (V4 punt 6)
         self.calib = Calibration()           # sensorkalibratie (V4 punt 8)
         self.ptcop = PtCop()                 # COP van Pomp T (V4 punt 9)
+        self.gd = DegreeDays()               # kWh per graaddag (V4 punt 10)
         self.dhw_eff: dict = {}
         self.dhw_eff_hours: list[float] = []
         self.calib_msg = ""
@@ -151,6 +153,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         self.arrivals = Arrivals(stored.get("arrivals"))
         self.calib = Calibration(stored.get("calib"))
         self.ptcop = PtCop(stored.get("ptcop"))
+        self.gd = DegreeDays(stored.get("gd"))
         self._persons = sorted(self.cfg.get(CONF_PERSONS) or self.hass.states.async_entity_ids("person"))
         if self._persons and self.cfg.get("arrival_learn", True):
             self._unsub_pers = async_track_state_change_event(self.hass, self._persons, self._on_person)
@@ -235,7 +238,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         return {**self.engine.export_state(), "control_enabled": self.control_enabled,
                 "plan_enabled": self.plan_enabled, "planner": self.planner.export_state(),
                 "vacation_on": self.vacation_on, "vacation_return": self.vacation_return, "kids_away": self.kids_away,
-                "occ": self.occ.export(), "arrivals": self.arrivals.export(), "calib": self.calib.export(), "ptcop": self.ptcop.export(),
+                "occ": self.occ.export(), "arrivals": self.arrivals.export(), "calib": self.calib.export(), "ptcop": self.ptcop.export(), "gd": self.gd.export(),
                 "cycles": self.cycles.export_state(), "dhw": self.dhw.export_state(),
                 "week": self.week.export_state(), "last_week": self.last_week,
                 "rooms": self.rooms_ctl.export_state(), "room_control": self.room_control,
@@ -649,6 +652,10 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         problems = self.report.problems(self._last_values, self.control_enabled, starts, trv_down, dhw_min)
         now_ = time.time()
         for cfg in self.room_cfgs:
+            if self.room_control and cfg is self.room_cfgs[0]:
+                gd_p = self.gd.problem(now_)
+                if gd_p:
+                    problems.append(gd_p)
             if self.room_control:
                 rs_ = self.rooms_ctl.state[cfg.key]
                 problems.extend(self.calib.problems(cfg.key, cfg.name, now_, bool(rs_.u)))
@@ -919,6 +926,12 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             out.update({"bron": r["bron"], "uitleg": r["why"], "opwarmen_uur": round(r["lead"], 2),
                         "opwarmen_vanaf": time.strftime("%H:%M", time.localtime(r["t"] - r["lead"] * 3600))})
         return out
+
+    async def async_mark(self, text: str) -> None:
+        """Aanpassing aan huis of installatie noteren (V4 punt 10)."""
+        self.gd.mark(time.time(), text)
+        await self._store.async_save(self._state())
+        self.async_update_listeners()
 
     async def async_calibrate(self, key: str, hand: float) -> str:
         """Handmeting voor kamer `key` (0 = correctie wissen). Geeft een korte uitleg terug."""
@@ -1439,6 +1452,11 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
                             (_f(values.get("ao_pm_w")) or 0) > 300 or (_f(values.get("f_comp")) or 0) > 0)
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug("Pomp T COP bijhouden mislukt: %s", err)
+        try:
+            self.gd.feed(time.time(), self._outdoor(values), _f(values.get("ao_pm_energy")),
+                         _f(values.get("ao_hm_energy")), bool((self._last_decision or {}).get("source_support")))
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Graaddagen bijhouden mislukt: %s", err)
         try:
             self.v4.feed(values, decision)
             await self.v4.async_tick()

@@ -56,6 +56,7 @@ class V4:
         self.objective = H.OBJ_EUR_KWH        # waarop het plan stuurt (punt 3)
         self._occ_backfilled = False
         self._arr_backfilled = False
+        self._gd_backfilled = False
 
     # ------------------------------------------------------------------ opslag
     @property
@@ -75,6 +76,7 @@ class V4:
         self.steer_on = bool(st.get("steer_on"))
         self._occ_backfilled = bool(st.get("occ_backfilled"))
         self._arr_backfilled = bool(st.get("arr_backfilled"))
+        self._gd_backfilled = bool(st.get("gd_backfilled"))
         self.objective = st.get("objective") if st.get("objective") in H.OBJECTIVES else H.OBJ_EUR_KWH
         self.energy = st.get("energy") or []
 
@@ -84,7 +86,8 @@ class V4:
                 "scores": self.scores[-60:], "last_fit_day": self._last_fit_day, "backfilled": self._backfilled,
                 "steer_on": self.steer_on, "energy": self.energy[-60:], "objective": self.objective,
                 "occ_backfilled": self._occ_backfilled,
-                "arr_backfilled": self._arr_backfilled}
+                "arr_backfilled": self._arr_backfilled,
+                "gd_backfilled": self._gd_backfilled}
 
     def save(self, delay: float = 30) -> None:
         self._store.async_delay_save(self._export, delay)
@@ -150,6 +153,11 @@ class V4:
             self._occ_backfilled = True
             self._busy = True
             self._spawn(self._async_occ_backfill(now - H.KEEP_S, now), "dewarmte_v4_bezetting")
+            return
+        if not self._gd_backfilled:
+            self._gd_backfilled = True
+            self._busy = True
+            self._spawn(self._async_gd_backfill(now - 400 * 86400, now), "dewarmte_v4_graaddagen")
             return
         if not self._arr_backfilled and self.c._persons and self.c.cfg.get("arrival_learn", True):
             self._arr_backfilled = True
@@ -235,6 +243,38 @@ class V4:
                 if eid in cfg.entities:
                     occ.event(key, t, on)
         _LOGGER.info("V4: %d bed/camera-gebeurtenissen nagespeeld", len(events))
+        self.save(5)
+
+    async def _async_gd_backfill(self, start: float, end: float) -> None:
+        """Verbruik en buitentemperatuur per dag uit de langetermijnstatistieken (zo ver als ze teruggaan)."""
+        from datetime import timezone
+        from homeassistant.components.recorder import get_instance
+        from homeassistant.components.recorder.statistics import statistics_during_period
+        reg = er.async_get(self.hass)
+        eid = self.c.entry.entry_id
+        to_id = reg.async_get_entity_id("sensor", DOMAIN, f"{eid}_outdoor")
+        el_id = reg.async_get_entity_id("sensor", DOMAIN, f"{eid}_e_ao")
+        if not to_id or not el_id:
+            return
+        t0 = datetime.fromtimestamp(start, timezone.utc)
+        t1 = datetime.fromtimestamp(end - end % 86400, timezone.utc)
+        stats = await get_instance(self.hass).async_add_executor_job(
+            statistics_during_period, self.hass, t0, t1, {to_id, el_id}, "day", None, {"mean", "change"})
+
+        def day_of(row):
+            st = row["start"]
+            ts = st if isinstance(st, (int, float)) else st.timestamp() if hasattr(st, "timestamp") else \
+                datetime.fromisoformat(str(st)).timestamp()
+            return time.strftime("%Y-%m-%d", time.localtime(ts + 43200))
+        to = {day_of(r): r.get("mean") for r in stats.get(to_id, []) if r.get("mean") is not None}
+        el = {day_of(r): r.get("change") for r in stats.get(el_id, []) if r.get("change") is not None}
+        today = time.strftime("%Y-%m-%d", time.localtime(end))
+        n = 0
+        for d in sorted(set(to) & set(el)):
+            if d < today and 0 <= el[d] < 100:
+                self.c.gd.add_day(d, to[d], el[d])
+                n += 1
+        _LOGGER.info("V4: %d dagen verbruik per graaddag uit de geschiedenis", n)
         self.save(5)
 
     async def _async_arr_backfill(self, start: float, end: float) -> None:

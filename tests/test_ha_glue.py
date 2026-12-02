@@ -52,6 +52,7 @@ mod("homeassistant.helpers.event", async_track_time_change=lambda hass, cb, **kw
     async_track_state_change_event=lambda hass, ents, cb: (lambda: None))
 mod("homeassistant.components.switch", SwitchEntity=_Base)
 mod("homeassistant.components.select", SelectEntity=_Base)
+mod("homeassistant.components.text", TextEntity=_Base)
 mod("homeassistant.components.button", ButtonEntity=_Base)
 mod("homeassistant.components.number", NumberEntity=_Base, NumberMode=_E._C())
 class HAErr(Exception): pass
@@ -407,6 +408,8 @@ async def main():
     swm = load("switch"); ksw = swm.KidsAwaySwitch(c, Entry())
     assert ksw.is_on
     await ksw.async_turn_off(); assert not c.kids_away and not ksw.is_on
+    txtm = load("text"); mk = txtm.MarkText(c, Entry()); mk.async_write_ha_state = lambda: None
+    await mk.async_set_value("buffervat geplaatst"); assert "buffervat" in mk.native_value
     # kalibratie (punt 8): handmeting zet een correctie op de kamertemperatuur
     k0 = c.room_cfgs[0].key
     c.calib.raw[k0] = []
@@ -579,7 +582,7 @@ async def main():
     # ---- dashboard: elke verwijzing moet naar een echte entiteit wijzen
     ids = {("sensor", d.key) for d in sens.SENSORS + sens.EXTRA + sens.COP_SENSORS + sens.V4_SENSORS} | {("binary_sensor", d.key) for d in binm.BINARIES}
     ids |= {("sensor", x.key) for x in regs.RAW if not isinstance(x.bit, int)} | {("binary_sensor", x.key) for x in regs.RAW if isinstance(x.bit, int)}
-    ids |= {("switch", "control"), ("switch", "service_mode"), ("switch", "plan"), ("switch", "vacation"), ("switch", "room_control"), ("switch", "v4_steer"), ("select", "v4_objective"), ("switch", "kids_away"), ("datetime", "vacation_return"), ("button", "report_now"), ("button", "disinfect_start"), ("button", "disinfect_stop"), ("button", "week_now"), ("button", "vent_start"), ("button", "vent_stop")}
+    ids |= {("switch", "control"), ("switch", "service_mode"), ("switch", "plan"), ("switch", "vacation"), ("switch", "room_control"), ("switch", "v4_steer"), ("select", "v4_objective"), ("text", "v4_mark"), ("switch", "kids_away"), ("datetime", "vacation_return"), ("button", "report_now"), ("button", "disinfect_start"), ("button", "disinfect_stop"), ("button", "week_now"), ("button", "vent_start"), ("button", "vent_stop")}
     ids |= {("number", f"n{k[0]}_{k[1]}") for k in load("writes").SERVICE}
     bad = []
     def resolve(platform, key):
