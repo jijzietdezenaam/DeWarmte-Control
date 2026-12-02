@@ -26,6 +26,8 @@ class Settings:
     heating_stop_outdoor: float = 18.0
     heating_start_outdoor: float = 16.0
     keep_on_below: float = 10.0            # basislast: hal/toilet/bijkeuken hebben geen TRV
+    price_block: float = 0.50              # stroom (€/kWh) vanaf deze prijs: niet stoken
+    block_floor: float = 16.0              # ... tenzij een kamer onder deze temperatuur komt
     # trage bijsturing op de klepstand (vervangt de directe kamerboost)
     trim_interval_min: float = 30.0
     trim_step: float = 0.5
@@ -230,6 +232,9 @@ class Engine:
                 self.season = True
 
         valid = [r for r in inp.rooms if r.valid]
+        if inp.price is not None and s.price_block > 0 and inp.price >= s.price_block:
+            notes.append(f"stroom € {inp.price:.2f} ≥ € {s.price_block:.2f}: niet stoken"
+                         f" (tenzij een kamer onder {s.block_floor:g} °C), tapwater alleen onder 40 °C")
         if not valid:
             notes.append("geen kamer met geldige temperatuur/doel")
         dt = 0.0 if self._last_now is None else max(0.0, now - self._last_now)
@@ -266,11 +271,15 @@ class Engine:
             base = curve + w * (inp.supply_model - curve)       # geleerd kamermodel neemt de stooklijn geleidelijk over
         base_load = self.season and ta_eff < (s.vacation_base_below if inp.vacation else s.keep_on_below)
         steer = inp.plan_on is not None
+        block = inp.price is not None and s.price_block > 0 and inp.price >= s.price_block
+        block_cold = [r.name for r in valid if r.current is not None and r.current < s.block_floor]
         if steer:
             # V4-plan stuurt: aan/uit en aanvoer komen uit het plan; bijsturing en offset leren dan niet mee
             want = (self.season and (bool(inp.plan_on) or base_load)) or source_support
         else:
             want = (self.season and (self.demand or base_load)) or source_support
+        if block and not block_cold and not source_support:
+            want = False                               # dure stroom: niet stoken
         self._trim_update(valves, worst, now, want and self.season and not steer)
         self._learn(now, want and self.season and not steer)
         boost = ff + self.trim
@@ -282,6 +291,8 @@ class Engine:
             target = round(min(max(target, s.min_supply), s.max_supply), 1)
         elif want:
             target = base + boost + self.offset
+            if block and block_cold:
+                target = base + self.offset            # dure stroom en een kamer te koud: zo laag mogelijk
             if source_support:
                 target = max(target, s.dhw_source_supply)
             target = round(min(max(target, s.min_supply), s.max_supply), 1)
@@ -537,6 +548,14 @@ class Engine:
             want = min(want, s.dhw_max)
         want = max(want, s.dhw_floor)
         urgent = price is not None and price < 0
+        if price is not None and s.price_block > 0 and price >= s.price_block:
+            want, reason, urgent = s.dhw_floor, f"stroom ≥ € {s.price_block:.2f}: alleen bijwarmen onder 40 °C", True
+            if not inp.vacation:
+                old = self._dhw_target
+                self._dhw_target, self._dhw_changed = min(want, old) if old else want, now
+                recovery = top is not None and top < s.dhw_floor - 2
+                return {"target": self._dhw_target, "reason": reason, "recovery": recovery,
+                        "legionella_days": days, "legionella_warning": warn}
         if inp.vacation:
             want, reason, urgent = s.vacation_dhw, "vakantiemodus", False
         elif inp.dhw_need is not None and inp.dhw_need > want:

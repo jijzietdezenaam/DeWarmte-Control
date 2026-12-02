@@ -471,6 +471,9 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         if (not limit or days is None or days < limit or self.disinfect or not self.control_enabled
                 or time.time() - self._auto_dis_t < 86400):
             return
+        price = self.planner.price_now(time.time())
+        if price is not None and self.settings.price_block and price >= self.settings.price_block:
+            return                                       # niet bij dure stroom
         rank = self.planner.rank_now(time.time())
         if (rank is not None and rank <= 0.1) or days >= limit + 1 or (rank is None and days >= limit):
             self._auto_dis_t = time.time()
@@ -1395,7 +1398,30 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             why = f"{why} (kinderen afwezig)"
         elif occ_why:
             why = f"{why} ({occ_why})"
+        blk = self._block_ahead(now)
+        if blk is not None and target is not None and home and not occ_away and not kids_away:
+            pre = target + 1.0                                 # voorverwarmen vóór dure stroom
+            if key in p.capped:
+                pre = min(pre, max(target, p.s.room_max))
+            if pre > target:
+                target, why = pre, f"{why} +1 vóór dure stroom vanaf {time.strftime('%H:%M', time.localtime(blk))}"
         return target, why + ret_why
+
+    def _block_ahead(self, now: float) -> float | None:
+        """Begint binnen 3 uur een uur met stroom ≥ de niet-stoken-grens (en is het nu nog goedkoper)? Dan dat tijdstip."""
+        lim = self.settings.price_block
+        if not lim:
+            return None
+        cur = self.planner._mean(now - now % 900, now - now % 900 + 900)  # noqa: SLF001
+        if cur is None or cur >= lim:
+            return None
+        hour = now - now % 3600
+        for i in range(1, 4):
+            t = hour + i * 3600
+            p_ = self.planner._mean(t, t + 3600)  # noqa: SLF001
+            if p_ is not None and p_ >= lim:
+                return t
+        return None
 
     async def _room_step(self, v: dict) -> None:
         if not self.room_cfgs:

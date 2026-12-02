@@ -358,12 +358,24 @@ async def main():
     keep_active, keep_off = c._plan_active, c.planner.offset
     c._plan_active = lambda: True
     def tg(cfg, home): return c._room_target(cfg.key, cfg, time.time(), home, False)[0]
+    keep_blk = c._block_ahead
+    c._block_ahead = lambda now: None                                       # testprijzen: geen voorverwarmen
     c.planner.offset = -1.0                                                 # duur
     assert (tg(xy[0], True), tg(xy[1], True)) == (19.5, 17.5)              # duur: -0,5 resp. -1
     assert (tg(xy[0], False), tg(xy[1], False)) == (19.0, 17.5)            # afwezig én duur: grootste telt
     c.planner.offset = 0.0
     assert (tg(xy[0], False), tg(xy[1], False), tg(xy[0], True)) == (19.0, 17.5, 20.0)
     c._plan_active, c.planner.offset = keep_active, keep_off
+    c._block_ahead = keep_blk
+    t_pb = time.time()
+    c._block_ahead = lambda now: now + 3600                                 # over een uur dure stroom
+    tp, why_p = c._room_target(xy[0].key, xy[0], t_pb, True, False)
+    c._block_ahead = lambda now: None
+    tn, _ = c._room_target(xy[0].key, xy[0], t_pb, True, False)
+    assert tp == tn + 1 and "dure stroom" in why_p, (tp, tn, why_p)
+    c._block_ahead = keep_blk
+    c.settings.price_block = 0.0                                           # rest van de test: testprijzen niet blokkeren
+    c.engine.s.price_block = 0.0
     c._room_offset.clear()
     # handmatig: doel tot het volgende blok, max. 3 uur
     await ents[1].async_set_temperature(temperature=21.0); await settle()

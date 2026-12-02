@@ -632,3 +632,15 @@ def test_v4_plan_supply_clamped_and_dhw_support_wins():
     assert d["supply_target"] == 25.0
     d = run(e, 120, 240, plan_on=False, plan_supply=None, pomp_t_power_w=900, t_source_in=10)
     assert d["source_support"] and d["unit_on_desired"] is True and d["supply_target"] >= 30
+
+
+def test_expensive_power_blocks_heating_unless_room_below_floor():
+    e = eng.Engine(eng.Settings())
+    cold = rooms(100, 18.0, 20.5)                                   # 2,5 K tekort, klep open
+    d = e.update(inp(0, rooms=cold, price=0.25))
+    assert d["supply_target"] is not None
+    d = e.update(inp(60, rooms=cold, price=1.26))
+    assert d["supply_target"] is None and any("niet stoken" in n for n in d["notes"])
+    assert d["dhw_setpoint_advice"] == 45 and "40" in d["dhw_reason"]
+    d = e.update(inp(120, rooms=rooms(100, 15.5, 20.5), price=1.26))  # kamer onder 16: toch, zo laag mogelijk
+    assert d["supply_target"] is not None

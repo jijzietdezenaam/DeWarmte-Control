@@ -29,6 +29,8 @@ SETTING_FIELDS = {
     "min_supply": (15, 40, 1, "Minimale aanvoer (°C)", "Minimum supply (°C)"),
     "max_supply": (30, 55, 1, "Maximale aanvoer (°C)", "Maximum supply (°C)"),
     "heating_stop_outdoor": (10, 25, 1, "Stookgrens: geen verwarming boven (°C buiten)", "No heating above (°C outside)"),
+    "price_block": (0, 5, 0.05, "Niet stoken bij stroomprijs vanaf (€/kWh, 0 = uit)", "No heating at electricity price from (€/kWh, 0 = off)"),
+    "block_floor": (10, 20, 0.5, "... tenzij een kamer onder (°C) komt", "... unless a room drops below (°C)"),
     "keep_on_below": (-10, 20, 0.5, "Basislast: unit blijft aan in stookseizoen onder (°C buiten)", "Base load: unit stays on in heating season below (°C outside)"),
     "valve_high": (60, 100, 5, "Aanvoer omhoog als de meest open klep gemiddeld boven (%) staat", "Raise supply when most-open valve averages above (%)"),
     "valve_low": (20, 90, 5, "Aanvoer omlaag als de meest open klep gemiddeld onder (%) staat", "Lower supply when most-open valve averages below (%)"),

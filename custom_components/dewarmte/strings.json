@@ -66,6 +66,8 @@
           "dhw_source_min": "Pomp T: minimum source water (°C)",
           "dhw_source_supply": "Supply during Pomp T source support (°C)",
           "notify_service": "Also send hourly report to notify service (e.g. mobile_app_my_phone, optional)",
+          "price_block": "No heating at electricity price from (€/kWh, 0 = off)",
+          "block_floor": "... unless a room drops below (°C)",
           "keep_on_below": "Base load: unit stays on in heating season below (°C outside)",
           "trv_sensor_rooms": "Rooms measuring with the TRV's own sensor (filtered, lower weight)",
           "valve_high": "Raise supply when most-open valve averages above (%)",
