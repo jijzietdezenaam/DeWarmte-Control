@@ -214,8 +214,11 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
     async def async_shutdown(self) -> None:
         for unsub in (self._unsub, self._unsub_time, self._unsub_week, self._unsub_occ, self._unsub_pers):
             if unsub:
-                unsub()
-        self._unsub = self._unsub_time = self._unsub_week = None
+                try:
+                    unsub()
+                except ValueError:          # al afgemeld (afsluiten wordt soms twee keer aangeroepen)
+                    pass
+        self._unsub = self._unsub_time = self._unsub_week = self._unsub_occ = self._unsub_pers = None
         await self._store.async_save(self._state())
         await self.v4._store.async_save(self.v4._export())
         await super().async_shutdown()
