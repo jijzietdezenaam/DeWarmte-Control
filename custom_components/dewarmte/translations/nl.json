@@ -90,7 +90,7 @@
           "dhw_usage_temp": "Tapwater boven minimaal op geleerde tapmomenten (°C, 0 = uit)",
           "cold_alert_exclude": "Kamers zonder melding 'blijft te koud' (bijv. toilet)",
           "max_temp_rooms": "Kamers met een absoluut maximum (bijv. slaapkamers)",
-          "room_control_config": "Zelflerende kamerregeling, één regel per kamer: kamer-id | naam | kamersensor | TRV-climate | number klep-opening | number klep-sluiting | dag °C | nacht °C | daarna optioneel: fan.…, afwezig=K (lager als niemand thuis is), duur=K (max. lager bij dure stroom; afwezig en duur stapelen niet). Voorbeeld: climate.woonkamer_2 | Woonkamer | sensor.woonkamer_temp | climate.woonkamer_trv | number.trv_valve_opening_degree | number.trv_valve_closing_degree | 20 | 19 | fan.jaga | afwezig=1 | duur=0,5",
+          "room_control_config": "Reserve: oude kamerregel-tekst (niet in gebruik zolang er kamerkaarten zijn; kamers beheer je via 'Kamer toevoegen' en per kamer 'Bewerken')",
           "away_drop": "Niemand thuis: kamers zoveel lager (K)"
         }
       }
@@ -101,6 +101,125 @@
       "options": {
         "supply": "Aanvoer (outlet)",
         "return": "Retour"
+      }
+    },
+    "occ_kind": {
+      "options": {
+        "geen": "Niets (altijd bezet)",
+        "bed": "Bedsensoren",
+        "camera": "Camera (persoonsdetectie)"
+      }
+    }
+  },
+  "config_subentries": {
+    "room": {
+      "entry_type": "Kamer",
+      "initiate_flow": {
+        "user": "Kamer toevoegen"
+      },
+      "step": {
+        "user": {
+          "title": "Kamer",
+          "data": {
+            "name": "Naam",
+            "sensor": "Kamersensor (leeg = sensor in de TRV)",
+            "trv": "TRV-thermostaat",
+            "opening": "Klep-opening (number)",
+            "closing": "Klep-sluiting (number)",
+            "day": "Dagtemperatuur",
+            "night": "Nachttemperatuur",
+            "fan": "Radiatorventilatoren (optioneel)",
+            "trv_sensor": "Meet met de sensor in de TRV (trager, telt minder zwaar)",
+            "capped": "Absoluut maximum (slaapkamer)"
+          },
+          "sections": {
+            "afwezig": {
+              "name": "Afwezig, dure stroom, minimum en koude dagen",
+              "data": {
+                "away": "Afwezig: zoveel graden lager",
+                "away_day": "Afwezig: vaste dagtemperatuur (i.p.v. verlaging)",
+                "away_night": "Afwezig: vaste nachttemperatuur",
+                "price_down": "Dure stroom: max. zoveel graden lager",
+                "floor": "Absoluut minimum",
+                "cold_day": "Koude dag: dagtemperatuur",
+                "cold_night": "Koude dag: nachttemperatuur",
+                "cold_below": "Koude dag: als het buiten op of onder (°C) is"
+              }
+            },
+            "bezetting": {
+              "name": "Bezetting en kinderkamer",
+              "data": {
+                "kid": "Kinderkamer (volgt 'Kinderen afwezig')",
+                "occ_kind": "Bezetting meten met",
+                "occ_entities": "Bed- of camerasensoren",
+                "sleep": "Vaste slaaptijden, bijv. 20:00-07:00,13:00-15:00",
+                "sleep_weekend": "Slaaptijden in het weekend (optioneel)"
+              }
+            },
+            "warm": {
+              "name": "Warme periodes",
+              "data": {
+                "warm_temp": "Temperatuur in warme periodes",
+                "warm_temp_cold": "Idem op koude dagen (optioneel)",
+                "warm_periods": "Periodes, bijv. ma-vr 05:30-07:30, 20:00-22:30 | za-zo 08:00-10:00"
+              }
+            }
+          }
+        },
+        "reconfigure": {
+          "title": "Kamer",
+          "data": {
+            "name": "Naam",
+            "sensor": "Kamersensor (leeg = sensor in de TRV)",
+            "trv": "TRV-thermostaat",
+            "opening": "Klep-opening (number)",
+            "closing": "Klep-sluiting (number)",
+            "day": "Dagtemperatuur",
+            "night": "Nachttemperatuur",
+            "fan": "Radiatorventilatoren (optioneel)",
+            "trv_sensor": "Meet met de sensor in de TRV (trager, telt minder zwaar)",
+            "capped": "Absoluut maximum (slaapkamer)"
+          },
+          "sections": {
+            "afwezig": {
+              "name": "Afwezig, dure stroom, minimum en koude dagen",
+              "data": {
+                "away": "Afwezig: zoveel graden lager",
+                "away_day": "Afwezig: vaste dagtemperatuur (i.p.v. verlaging)",
+                "away_night": "Afwezig: vaste nachttemperatuur",
+                "price_down": "Dure stroom: max. zoveel graden lager",
+                "floor": "Absoluut minimum",
+                "cold_day": "Koude dag: dagtemperatuur",
+                "cold_night": "Koude dag: nachttemperatuur",
+                "cold_below": "Koude dag: als het buiten op of onder (°C) is"
+              }
+            },
+            "bezetting": {
+              "name": "Bezetting en kinderkamer",
+              "data": {
+                "kid": "Kinderkamer (volgt 'Kinderen afwezig')",
+                "occ_kind": "Bezetting meten met",
+                "occ_entities": "Bed- of camerasensoren",
+                "sleep": "Vaste slaaptijden, bijv. 20:00-07:00,13:00-15:00",
+                "sleep_weekend": "Slaaptijden in het weekend (optioneel)"
+              }
+            },
+            "warm": {
+              "name": "Warme periodes",
+              "data": {
+                "warm_temp": "Temperatuur in warme periodes",
+                "warm_temp_cold": "Idem op koude dagen (optioneel)",
+                "warm_periods": "Periodes, bijv. ma-vr 05:30-07:30, 20:00-22:30 | za-zo 08:00-10:00"
+              }
+            }
+          }
+        }
+      },
+      "error": {
+        "room_exists": "Er is al een kamer met deze naam"
+      },
+      "abort": {
+        "reconfigure_successful": "Kamer bijgewerkt"
       }
     }
   }

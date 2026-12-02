@@ -19,6 +19,7 @@ from . import dashboard, schema
 from .const import CONF_PRICE, CONF_ROOM_CFG, CONF_ROOMS, DOMAIN, PLATFORMS
 from .coordinator import DeWarmteCoordinator
 from .rooms import parse_room_config
+from .roomcfg import ROOM, effective_cfg, from_text, rooms_of
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -26,6 +27,7 @@ _LOGGER = logging.getLogger(__name__)
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not await mqtt.async_wait_for_mqtt_client(hass):
         raise ConfigEntryNotReady("MQTT is niet beschikbaar")
+    _migrate_rooms(hass, entry)
     coordinator = DeWarmteCoordinator(hass, entry)
     await coordinator.async_setup()
     await coordinator.async_config_entry_first_refresh()
@@ -37,6 +39,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except Exception:  # noqa: BLE001 - dashboard mag de regeling nooit tegenhouden
         _LOGGER.exception("Dashboard schrijven mislukt")
     return True
+
+
+def _migrate_rooms(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """V4 punt 12: de tekstregel eenmalig omzetten naar een kamerkaart per kamer (tekst blijft als reserve)."""
+    if rooms_of(entry):
+        return
+    try:
+        from homeassistant.config_entries import ConfigSubentry
+    except ImportError:            # oudere Home Assistant: tekstregel blijft gewoon werken
+        return
+    cfg = {**entry.data, **entry.options}
+    from .const import CONF_CAPPED, CONF_SCHEDULES, CONF_TRV_ROOMS
+    rooms = from_text(cfg.get(CONF_ROOM_CFG), cfg.get(CONF_SCHEDULES), cfg.get(CONF_TRV_ROOMS), cfg.get(CONF_CAPPED))
+    for d in rooms:
+        hass.config_entries.async_add_subentry(
+            entry, ConfigSubentry(data=d, subentry_type=ROOM, title=d["name"], unique_id=d["key"]))
+    if rooms:
+        _LOGGER.warning("DeWarmte: %d kamers omgezet naar kamerkaarten (de oude tekstregel blijft als reserve)",
+                        len(rooms))
 
 
 async def _write_dashboard(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -51,7 +72,7 @@ async def _write_dashboard(hass: HomeAssistant, entry: ConfigEntry) -> None:
             return f"{platform}.dewarmte_{slugify(key)}"
         return eid
 
-    cfg = {**entry.data, **entry.options}
+    cfg = effective_cfg(entry)
     # Kamers met de eigen kamerregeling: de DeWarmte-thermostaat tonen, niet het oude (VTherm-)entity-id,
     # dat na de overstap vaak niet meer bestaat.
     own = {c.key: c for c in parse_room_config(cfg.get(CONF_ROOM_CFG))}

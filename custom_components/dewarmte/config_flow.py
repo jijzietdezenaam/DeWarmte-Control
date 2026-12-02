@@ -11,6 +11,14 @@ from .const import (CONF_BASIS, CONF_CAPPED, CONF_ROOM_CFG, CONF_COLD_EXCLUDE, C
                     CONF_UP_TOPIC, DOMAIN, SETTING_FIELDS)
 from .engine import Settings
 from .planner import PlanSettings
+from .roomcfg import ROOM
+
+try:                                   # Home Assistant 2025.3+: subitems per kamer
+    from homeassistant.config_entries import ConfigSubentryFlow
+    from homeassistant.data_entry_flow import section
+except ImportError:                    # pragma: no cover - oudere versies
+    ConfigSubentryFlow = object
+    section = None
 
 
 def _entity_schema(defaults: dict) -> dict:
@@ -74,6 +82,11 @@ class DeWarmteConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     def async_get_options_flow(config_entry):
         return DeWarmteOptionsFlow()
 
+    @classmethod
+    @callback
+    def async_get_supported_subentry_types(cls, config_entry):
+        return {ROOM: RoomSubentryFlow}
+
 
 class DeWarmteOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
@@ -94,3 +107,96 @@ class DeWarmteOptionsFlow(config_entries.OptionsFlow):
         for key in PLAN_TIMES:
             schema[vol.Required(key, default=getattr(plan, key))] = selector.TextSelector()
         return self.async_show_form(step_id="init", data_schema=vol.Schema(schema))
+
+
+# ---------------------------------------------------------------------------------------------- kamers (V4 punt 12)
+def _room_schema(d: dict) -> vol.Schema:
+    def ent(domain, multiple=False, device_class=None):
+        cfg = selector.EntitySelectorConfig(domain=domain, multiple=multiple)
+        if device_class:
+            cfg = selector.EntitySelectorConfig(domain=domain, multiple=multiple, device_class=device_class)
+        return selector.EntitySelector(cfg)
+
+    def num(lo, hi, step=0.5, unit="°C"):
+        return selector.NumberSelector(selector.NumberSelectorConfig(
+            min=lo, max=hi, step=step, unit_of_measurement=unit, mode=selector.NumberSelectorMode.BOX))
+
+    def opt(key, sel, sub=None):
+        src = d if sub is None else d
+        return {vol.Optional(key, description={"suggested_value": src.get(key)}): sel}
+
+    text = selector.TextSelector()
+    base = {
+        vol.Required("name", default=d.get("name", "")): text,
+        vol.Optional("sensor", description={"suggested_value": d.get("sensor")}): ent("sensor", device_class="temperature"),
+        vol.Required("trv", default=d.get("trv", vol.UNDEFINED)): ent("climate"),
+        vol.Required("opening", default=d.get("opening", vol.UNDEFINED)): ent("number"),
+        vol.Required("closing", default=d.get("closing", vol.UNDEFINED)): ent("number"),
+        vol.Required("day", default=d.get("day", 20.0)): num(10, 25),
+        vol.Required("night", default=d.get("night", 18.0)): num(10, 25),
+        vol.Optional("fan", description={"suggested_value": d.get("fan")}): ent("fan"),
+        vol.Optional("trv_sensor", default=bool(d.get("trv_sensor"))): selector.BooleanSelector(),
+        vol.Optional("capped", default=bool(d.get("capped"))): selector.BooleanSelector(),
+    }
+    away = {}
+    for k, sel in (("away", num(0, 5)), ("away_day", num(10, 25)), ("away_night", num(10, 25)),
+                   ("price_down", num(0, 3)), ("floor", num(5, 22)), ("cold_day", num(10, 25)),
+                   ("cold_night", num(10, 25)), ("cold_below", num(-20, 15))):
+        away.update(opt(k, sel))
+    occ = {vol.Optional("kid", default=bool(d.get("kid"))): selector.BooleanSelector(),
+           vol.Optional("occ_kind", default=d.get("occ_kind", "geen")): selector.SelectSelector(
+               selector.SelectSelectorConfig(options=["geen", "bed", "camera"], translation_key="occ_kind",
+                                             mode=selector.SelectSelectorMode.DROPDOWN))}
+    occ.update(opt("occ_entities", ent("binary_sensor", True)))
+    occ.update(opt("sleep", text))
+    occ.update(opt("sleep_weekend", text))
+    warm = {}
+    for k, sel in (("warm_temp", num(15, 25)), ("warm_temp_cold", num(15, 25)), ("warm_periods", text)):
+        warm.update(opt(k, sel))
+    if section is None:
+        return vol.Schema({**base, **away, **occ, **warm})
+    collapsed = lambda keys: not any(d.get(k) not in (None, False, "", [], "geen") for k in keys)  # noqa: E731
+    return vol.Schema({**base,
+                       vol.Required("afwezig"): section(vol.Schema(away), {"collapsed": collapsed(
+                           ["away", "away_day", "price_down", "floor", "cold_day"])}),
+                       vol.Required("bezetting"): section(vol.Schema(occ), {"collapsed": collapsed(
+                           ["kid", "occ_kind", "sleep"])}),
+                       vol.Required("warm"): section(vol.Schema(warm), {"collapsed": collapsed(["warm_temp"])})})
+
+
+def _flatten(user_input: dict) -> dict:
+    out = {}
+    for k, v in user_input.items():
+        if isinstance(v, dict) and k in ("afwezig", "bezetting", "warm"):
+            out.update(v)
+        else:
+            out[k] = v
+    if out.get("occ_kind") == "geen":
+        out.pop("occ_kind")
+        out.pop("occ_entities", None)
+    return {k: v for k, v in out.items() if v not in (None, "", [])}
+
+
+class RoomSubentryFlow(ConfigSubentryFlow):
+    """Kamer toevoegen of bewerken: één kaart per kamer onder de DeWarmte-integratie."""
+
+    async def async_step_user(self, user_input=None):
+        errors = {}
+        if user_input is not None:
+            data = _flatten(user_input)
+            from homeassistant.util import slugify
+            key = "climate." + slugify(data["name"])
+            taken = {s.data.get("key") for s in self._get_entry().subentries.values()}
+            if key in taken:
+                errors["name"] = "room_exists"
+            else:
+                data["key"] = key
+                return self.async_create_entry(title=data["name"], data=data, unique_id=key)
+        return self.async_show_form(step_id="user", data_schema=_room_schema(user_input or {}), errors=errors)
+
+    async def async_step_reconfigure(self, user_input=None):
+        sub = self._get_reconfigure_subentry()
+        if user_input is not None:
+            data = {**_flatten(user_input), "key": sub.data["key"]}
+            return self.async_update_and_abort(self._get_entry(), sub, data=data, title=data["name"])
+        return self.async_show_form(step_id="reconfigure", data_schema=_room_schema(dict(sub.data)))

@@ -102,6 +102,125 @@
         "supply": "Supply (outlet)",
         "return": "Return"
       }
+    },
+    "occ_kind": {
+      "options": {
+        "geen": "Nothing (always occupied)",
+        "bed": "Bed sensors",
+        "camera": "Camera (person detection)"
+      }
+    }
+  },
+  "config_subentries": {
+    "room": {
+      "entry_type": "Room",
+      "initiate_flow": {
+        "user": "Add room"
+      },
+      "step": {
+        "user": {
+          "title": "Room",
+          "data": {
+            "name": "Name",
+            "sensor": "Room sensor (empty = TRV's own sensor)",
+            "trv": "TRV thermostat",
+            "opening": "Valve opening (number)",
+            "closing": "Valve closing (number)",
+            "day": "Day temperature",
+            "night": "Night temperature",
+            "fan": "Radiator fans (optional)",
+            "trv_sensor": "Measures with the TRV's own sensor",
+            "capped": "Absolute maximum (bedroom)"
+          },
+          "sections": {
+            "afwezig": {
+              "name": "Away, expensive power, minimum and cold days",
+              "data": {
+                "away": "Away: this many degrees lower",
+                "away_day": "Away: fixed day temperature",
+                "away_night": "Away: fixed night temperature",
+                "price_down": "Expensive power: max. degrees lower",
+                "floor": "Absolute minimum",
+                "cold_day": "Cold day: day temperature",
+                "cold_night": "Cold day: night temperature",
+                "cold_below": "Cold day: when outside at or below (°C)"
+              }
+            },
+            "bezetting": {
+              "name": "Occupancy and children's room",
+              "data": {
+                "kid": "Children's room (follows 'Children away')",
+                "occ_kind": "Measure occupancy with",
+                "occ_entities": "Bed or camera sensors",
+                "sleep": "Fixed sleep times, e.g. 20:00-07:00,13:00-15:00",
+                "sleep_weekend": "Weekend sleep times (optional)"
+              }
+            },
+            "warm": {
+              "name": "Warm periods",
+              "data": {
+                "warm_temp": "Temperature during warm periods",
+                "warm_temp_cold": "Same on cold days (optional)",
+                "warm_periods": "Periods, e.g. mon-fri 05:30-07:30, 20:00-22:30 | sat-sun 08:00-10:00"
+              }
+            }
+          }
+        },
+        "reconfigure": {
+          "title": "Room",
+          "data": {
+            "name": "Name",
+            "sensor": "Room sensor (empty = TRV's own sensor)",
+            "trv": "TRV thermostat",
+            "opening": "Valve opening (number)",
+            "closing": "Valve closing (number)",
+            "day": "Day temperature",
+            "night": "Night temperature",
+            "fan": "Radiator fans (optional)",
+            "trv_sensor": "Measures with the TRV's own sensor",
+            "capped": "Absolute maximum (bedroom)"
+          },
+          "sections": {
+            "afwezig": {
+              "name": "Away, expensive power, minimum and cold days",
+              "data": {
+                "away": "Away: this many degrees lower",
+                "away_day": "Away: fixed day temperature",
+                "away_night": "Away: fixed night temperature",
+                "price_down": "Expensive power: max. degrees lower",
+                "floor": "Absolute minimum",
+                "cold_day": "Cold day: day temperature",
+                "cold_night": "Cold day: night temperature",
+                "cold_below": "Cold day: when outside at or below (°C)"
+              }
+            },
+            "bezetting": {
+              "name": "Occupancy and children's room",
+              "data": {
+                "kid": "Children's room (follows 'Children away')",
+                "occ_kind": "Measure occupancy with",
+                "occ_entities": "Bed or camera sensors",
+                "sleep": "Fixed sleep times, e.g. 20:00-07:00,13:00-15:00",
+                "sleep_weekend": "Weekend sleep times (optional)"
+              }
+            },
+            "warm": {
+              "name": "Warm periods",
+              "data": {
+                "warm_temp": "Temperature during warm periods",
+                "warm_temp_cold": "Same on cold days (optional)",
+                "warm_periods": "Periods, e.g. mon-fri 05:30-07:30, 20:00-22:30 | sat-sun 08:00-10:00"
+              }
+            }
+          }
+        }
+      },
+      "error": {
+        "room_exists": "A room with this name already exists"
+      },
+      "abort": {
+        "reconfigure_successful": "Room updated"
+      }
     }
   }
 }

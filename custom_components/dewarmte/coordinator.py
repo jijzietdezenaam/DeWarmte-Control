@@ -24,6 +24,7 @@ from .calibration import Calibration
 from .pomp_t import PtCop, effective_rank
 from .degreedays import DegreeDays
 from .digest import Digest, quiet
+from .roomcfg import effective_cfg
 from . import registers as R
 from .bus import ModbusBus, ModbusError, ModbusTimeout, read_registers
 from .const import (CONF_CAPPED, CONF_ROOM_CFG, CONF_COLD_EXCLUDE, CONF_DOWN_TOPIC, CONF_NOTIFY, CONF_OUTDOOR, CONF_PRESENCE, CONF_PERSONS, CONF_RETURN, CONF_PRICE_SERVICE, CONF_SCHEDULES, CONF_PRICE, CONF_PRICE_LEVEL, CONF_ROOMS, CONF_TRV_ROOMS,
@@ -59,7 +60,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         super().__init__(hass, _LOGGER, name=DOMAIN, config_entry=entry,
                          update_interval=timedelta(seconds=R.FAST))
         self.entry = entry
-        self.cfg = {**entry.data, **entry.options}
+        self.cfg = effective_cfg(entry)     # kamers uit de kamerkaarten (V4 punt 12)
         self.settings = Settings.from_dict(self.cfg)
         self.engine = Engine(self.settings)
         self.bus = ModbusBus(self._send)
