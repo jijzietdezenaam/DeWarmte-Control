@@ -407,6 +407,17 @@ async def main():
     swm = load("switch"); ksw = swm.KidsAwaySwitch(c, Entry())
     assert ksw.is_on
     await ksw.async_turn_off(); assert not c.kids_away and not ksw.is_on
+    # kalibratie (punt 8): handmeting zet een correctie op de kamertemperatuur
+    k0 = c.room_cfgs[0].key
+    c.calib.raw[k0] = []
+    c.calib.apply(k0, time.time(), 19.5)
+    raw0 = True
+    if raw0:
+        msg = await c.async_calibrate(k0, 20.0)
+        assert "correctie" in msg and abs(c.calib.offset(k0) - 0.5) < 0.3, msg
+        cn = num.CalibrationNumber(c, Entry(), c.room_cfgs[0]); cn.async_write_ha_state = lambda: None
+        await cn.async_set_native_value(0)
+        assert c.calib.offset(k0) == 0.0 and "gewist" in cn.extra_state_attributes["laatste_melding"]
     # bezetting (punt 5): bedsensor, overdag niet bezet -> afwezig-doel van die kamer
     occm = load("occupancy")
     c.occ = occm.Occupancy([occm.OccCfg(abs_cfg.key, "bed", ["binary_sensor.bed"])], lead_h=1.5)

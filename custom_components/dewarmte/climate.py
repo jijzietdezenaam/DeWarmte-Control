@@ -33,7 +33,7 @@ class RoomThermostat(CoordinatorEntity, ClimateEntity):
     _attr_max_temp = 25.0
     _attr_target_temperature_step = 0.5
     _enable_turn_on_off_backwards_compatibility = False
-    _unrecorded_attributes = frozenset({"model", "klep_reden", "doel_reden", "klep_gewenst"})
+    _unrecorded_attributes = frozenset({"model", "klep_reden", "doel_reden", "klep_gewenst", "kalibratie"})
 
     def __init__(self, coordinator, entry, cfg) -> None:
         super().__init__(coordinator)
@@ -80,7 +80,7 @@ class RoomThermostat(CoordinatorEntity, ClimateEntity):
                 "klep_reden": i.get("valve_reason"), "doel_reden": i.get("target_reason"),
                 "fan_percentage": i.get("fan"), "raam_open": i.get("window"), "window_state": "on" if i.get("window") else "off",
                 "trv_bevestigd": i.get("trv_ok"), "dag": self.cfg.day, "nacht": self.cfg.night,
-                "model": i.get("model")}
+                "model": i.get("model"), "kalibratie": i.get("calib")}
 
     async def async_set_temperature(self, **kwargs) -> None:
         if ATTR_TEMPERATURE in kwargs:

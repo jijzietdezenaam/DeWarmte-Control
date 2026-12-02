@@ -20,6 +20,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from .v4 import V4
 from .occupancy import Occupancy, parse as parse_occupancy
 from .arrival import Approach, Arrivals, distance_km, effective_return
+from .calibration import Calibration
 from . import registers as R
 from .bus import ModbusBus, ModbusError, ModbusTimeout, read_registers
 from .const import (CONF_CAPPED, CONF_ROOM_CFG, CONF_COLD_EXCLUDE, CONF_DOWN_TOPIC, CONF_NOTIFY, CONF_OUTDOOR, CONF_PRESENCE, CONF_PERSONS, CONF_RETURN, CONF_PRICE_SERVICE, CONF_SCHEDULES, CONF_PRICE, CONF_PRICE_LEVEL, CONF_ROOMS, CONF_TRV_ROOMS,
@@ -88,6 +89,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         self.occ = Occupancy(parse_occupancy(self.cfg.get(CONF_ROOM_CFG)))
         self._unsub_occ = None
         self.arrivals = Arrivals()           # geleerde thuiskomst (V4 punt 6)
+        self.calib = Calibration()           # sensorkalibratie (V4 punt 8)
+        self.calib_msg = ""
         self.approach = Approach()           # afstand tot huis per persoon
         self._persons: list[str] = []
         self._unsub_pers = None
@@ -142,6 +145,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             self._unsub_occ = async_track_state_change_event(self.hass, occ_ents, self._on_occ)
             self._occ_refresh(time.time())
         self.arrivals = Arrivals(stored.get("arrivals"))
+        self.calib = Calibration(stored.get("calib"))
         self._persons = sorted(self.cfg.get(CONF_PERSONS) or self.hass.states.async_entity_ids("person"))
         if self._persons and self.cfg.get("arrival_learn", True):
             self._unsub_pers = async_track_state_change_event(self.hass, self._persons, self._on_person)
@@ -223,7 +227,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         return {**self.engine.export_state(), "control_enabled": self.control_enabled,
                 "plan_enabled": self.plan_enabled, "planner": self.planner.export_state(),
                 "vacation_on": self.vacation_on, "vacation_return": self.vacation_return, "kids_away": self.kids_away,
-                "occ": self.occ.export(), "arrivals": self.arrivals.export(),
+                "occ": self.occ.export(), "arrivals": self.arrivals.export(), "calib": self.calib.export(),
                 "cycles": self.cycles.export_state(), "dhw": self.dhw.export_state(),
                 "week": self.week.export_state(), "last_week": self.last_week,
                 "rooms": self.rooms_ctl.export_state(), "room_control": self.room_control,
@@ -637,6 +641,9 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         problems = self.report.problems(self._last_values, self.control_enabled, starts, trv_down, dhw_min)
         now_ = time.time()
         for cfg in self.room_cfgs:
+            if self.room_control:
+                rs_ = self.rooms_ctl.state[cfg.key]
+                problems.extend(self.calib.problems(cfg.key, cfg.name, now_, bool(rs_.u)))
             since = self.rooms_ctl.state[cfg.key].fan_down_since if cfg.fan else None
             if self.room_control and since is not None and now_ - since >= 1800:
                 problems.append(f"Fans {cfg.name} onbereikbaar sinds "
@@ -878,6 +885,22 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             out.update({"bron": r["bron"], "uitleg": r["why"], "opwarmen_uur": round(r["lead"], 2),
                         "opwarmen_vanaf": time.strftime("%H:%M", time.localtime(r["t"] - r["lead"] * 3600))})
         return out
+
+    async def async_calibrate(self, key: str, hand: float) -> str:
+        """Handmeting voor kamer `key` (0 = correctie wissen). Geeft een korte uitleg terug."""
+        name = next((c.name for c in self.room_cfgs if c.key == key), key)
+        if hand <= 0:
+            self.calib.clear(key)
+            msg = f"{name}: kalibratie gewist"
+        else:
+            off = self.calib.add_reference(key, time.time(), hand)
+            msg = (f"{name}: geen recente sensorwaarde, handmeting niet opgeslagen" if off is None
+                   else f"{name}: handmeting {hand:.1f} °C opgeslagen, correctie nu {off:+.2f} K")
+        _LOGGER.info("Kalibratie: %s", msg)
+        self.calib_msg = msg
+        await self._store.async_save(self._state())
+        self.async_update_listeners()
+        return msg
 
     async def async_set_kids_away(self, on: bool) -> None:
         self.kids_away = on
@@ -1257,10 +1280,13 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         for cfg in self.room_cfgs:
             key, rs = cfg.key, ctl.state[cfg.key]
             trv = self.hass.states.get(cfg.trv)
-            tr = None if self._stale(cfg.sensor, now) else self._num(cfg.sensor)
-            stale = tr is None and cfg.sensor is not None
+            tr_raw = None if self._stale(cfg.sensor, now) else self._num(cfg.sensor)
+            stale = tr_raw is None and cfg.sensor is not None
+            trv_t = _f(trv.attributes.get("current_temperature")) if trv is not None else None
+            tr = self.calib.apply(key, now, tr_raw)            # handmeting-correctie (V4 punt 8)
+            self.calib.feed_trv(key, now, tr_raw, trv_t)
             if tr is None and trv is not None:
-                tr = _f(trv.attributes.get("current_temperature"))
+                tr = trv_t
             fan_st = self.hass.states.get(cfg.fan) if cfg.fan else None
             fan_ok = fan_st is not None and fan_st.state not in ("unavailable", "unknown")
             if fan_ok:
@@ -1316,6 +1342,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
                 "valve_want": None if dec["u"] is None else round(dec["u"] * 100), "valve_reason": dec["why"],
                 "fan": round(rs.fan * 100) if cfg.fan else None, "fan_ok": fan_ok if cfg.fan else None,
                 "window": now < rs.window_until, "trv_ok": rs.trv_ok, "sensor_stale": stale,
+                "calib": self.calib.summary(key, now),
                 "charge_target": ctrl_t, "heating": flowing and (rs.u or 0) > 0,
                 "model": {"afgifte_a": round(m.a, 3), "fan_af": round(m.af, 3) if cfg.fan else None,
                           "verlies_b": round(m.b, 4), "winst_d": round(m.d, 2),
