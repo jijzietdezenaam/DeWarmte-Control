@@ -54,17 +54,23 @@ class Arrivals:
         st = st or {}
         self.rec: list[dict] = list(st.get("rec") or [])
         self.away_since: float | None = st.get("away_since")
+        self.explicit_away: bool = bool(st.get("explicit_away"))   # 'Weg' / 'Hele dag': geen geleerde thuiskomst
 
     def export(self) -> dict:
-        return {"rec": self.rec, "away_since": self.away_since}
+        return {"rec": self.rec, "away_since": self.away_since, "explicit_away": self.explicit_away}
+
+    def set_explicit_away(self) -> None:
+        """Expliciet weg gemeld: tot iemand thuiskomt niet opwarmen op het geleerde ritme."""
+        self.explicit_away = True
 
     def event(self, ts: float, any_home: bool) -> None:
         if not any_home:
             if self.away_since is None:
                 self.away_since = ts
             return
-        if self.away_since is None:
+        if self.away_since is None:                      # (nog) niet weggeweest: 'Weg' vóór vertrek blijft staan
             return
+        self.explicit_away = False                       # thuisgekomen: expliciet-weg vervalt
         dep, self.away_since = self.away_since, None
         dur = ts - dep
         day = time.strftime("%Y-%m-%d", time.localtime(ts))
@@ -84,7 +90,7 @@ class Arrivals:
 
     def expected(self, now: float) -> float | None:
         """Verwachte thuiskomst vandaag (epoch), gegeven dat iedereen nu (nog) weg is."""
-        if self.away_since is None:
+        if self.away_since is None or self.explicit_away:
             return None
         h = _h(now)
         pool = self._pool(time.localtime(now).tm_wday)

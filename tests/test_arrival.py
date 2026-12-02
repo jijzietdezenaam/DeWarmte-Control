@@ -94,3 +94,22 @@ def test_evening_outing_does_not_shift_work_return():
     a.event(at(21, 19, 0), False)
     exp2 = a.expected(at(21, 19, 10))
     assert abs(exp2 - at(21, 22, 30)) < 5 * 60                     # avond weg: avondtijd
+
+
+def test_explicit_away_blocks_learned_return_until_home():
+    a = learned()
+    a.event(at(21, 7, 30), False)
+    a.set_explicit_away()
+    assert a.expected(at(21, 12)) is None
+    assert A.effective_return(at(21, 12), a.expected(at(21, 12)), [(None, False, None)]) is None
+    a.event(at(21, 17, 30), True)                   # thuis: vervalt
+    a.event(at(22, 7, 30), False)
+    assert a.expected(at(22, 12)) is not None and not a.explicit_away
+
+
+def test_explicit_away_pressed_before_leaving_survives():
+    a = learned()
+    a.set_explicit_away()                           # op 'Weg' gedrukt, nog thuis
+    a.event(at(21, 7, 29), True)
+    a.event(at(21, 7, 30), False)
+    assert a.explicit_away and a.expected(at(21, 12)) is None

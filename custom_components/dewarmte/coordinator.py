@@ -107,6 +107,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         self.approach = Approach()           # afstand tot huis per persoon
         self._persons: list[str] = []
         self._unsub_pers = None
+        self._unsub_away = None
         self._ret: dict | None = None        # verwachte thuiskomst: {"t","lead","why","bron"}
         self._lead_cache: tuple[float, float, float] | None = None
         self.vacation_return: float | None = None   # epoch terugkomst; None = tot handmatig uit
@@ -169,6 +170,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         if self._persons and self.cfg.get("arrival_learn", True):
             self._unsub_pers = async_track_state_change_event(self.hass, self._persons, self._on_person)
             self._person_update(time.time())
+            self._unsub_away = self.hass.bus.async_listen("dewarmte_weg", self._on_away_event)
         self.vacation_return = stored.get("vacation_return")
         self.planner = PricePlanner(PlanSettings.from_dict(self.cfg), stored.get("planner"), self.cfg.get(CONF_SCHEDULES),
                                     self._capped_rooms())
@@ -227,13 +229,15 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         return len(found)
 
     async def async_shutdown(self) -> None:
-        for unsub in (self._unsub, self._unsub_time, self._unsub_week, self._unsub_occ, self._unsub_pers, self._unsub_min):
+        for unsub in (self._unsub, self._unsub_time, self._unsub_week, self._unsub_occ, self._unsub_pers, self._unsub_min,
+                      self._unsub_away):
             if unsub:
                 try:
                     unsub()
                 except ValueError:          # al afgemeld (afsluiten wordt soms twee keer aangeroepen)
                     pass
         self._unsub = self._unsub_time = self._unsub_week = self._unsub_occ = self._unsub_pers = self._unsub_min = None
+        self._unsub_away = None
         await self._store.async_save(self._state())
         await self.v4._store.async_save(self.v4._export())
         await super().async_shutdown()
@@ -924,6 +928,14 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
     def _on_person(self, event) -> None:
         self._person_update(time.time())
 
+    @callback
+    def _on_away_event(self, event) -> None:
+        """Event 'dewarmte_weg' (knop Weg, antwoord 'Hele dag'): geen geleerde thuiskomst tot iemand thuis is."""
+        self.arrivals.set_explicit_away()
+        self._lead_cache = None
+        self._last_room = 0.0                            # meteen nieuwe kamerdoelen
+        _LOGGER.info("DeWarmte: expliciet weg gemeld, geen opwarmen op het geleerde ritme")
+
     def _person_update(self, now: float) -> None:
         known, any_home = False, False
         lat0, lon0 = self.hass.config.latitude, self.hass.config.longitude
@@ -995,7 +1007,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         out = {"thuiskomsten_per_dag": self.arrivals.summary(),
                "geleerde_thuiskomsten": len(self.arrivals.rec),
                "afstand": {names.get(p, p): v for p, v in self.approach.summary(now).items()},
-               "bron": None, "uitleg": None, "opwarmen_uur": None, "opwarmen_vanaf": None}
+               "bron": None, "uitleg": None, "opwarmen_uur": None, "opwarmen_vanaf": None,
+               "expliciet_weg": self.arrivals.explicit_away}
         if r is not None:
             out.update({"bron": r["bron"], "uitleg": r["why"], "opwarmen_uur": round(r["lead"], 2),
                         "opwarmen_vanaf": time.strftime("%H:%M", time.localtime(r["t"] - r["lead"] * 3600))})
