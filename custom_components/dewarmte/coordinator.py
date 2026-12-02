@@ -21,6 +21,7 @@ from .v4 import V4
 from .occupancy import Occupancy, parse as parse_occupancy
 from .arrival import Approach, Arrivals, distance_km, effective_return
 from .calibration import Calibration
+from .pomp_t import PtCop, effective_rank
 from . import registers as R
 from .bus import ModbusBus, ModbusError, ModbusTimeout, read_registers
 from .const import (CONF_CAPPED, CONF_ROOM_CFG, CONF_COLD_EXCLUDE, CONF_DOWN_TOPIC, CONF_NOTIFY, CONF_OUTDOOR, CONF_PRESENCE, CONF_PERSONS, CONF_RETURN, CONF_PRICE_SERVICE, CONF_SCHEDULES, CONF_PRICE, CONF_PRICE_LEVEL, CONF_ROOMS, CONF_TRV_ROOMS,
@@ -90,6 +91,9 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         self._unsub_occ = None
         self.arrivals = Arrivals()           # geleerde thuiskomst (V4 punt 6)
         self.calib = Calibration()           # sensorkalibratie (V4 punt 8)
+        self.ptcop = PtCop()                 # COP van Pomp T (V4 punt 9)
+        self.dhw_eff: dict = {}
+        self.dhw_eff_hours: list[float] = []
         self.calib_msg = ""
         self.approach = Approach()           # afstand tot huis per persoon
         self._persons: list[str] = []
@@ -146,6 +150,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             self._occ_refresh(time.time())
         self.arrivals = Arrivals(stored.get("arrivals"))
         self.calib = Calibration(stored.get("calib"))
+        self.ptcop = PtCop(stored.get("ptcop"))
         self._persons = sorted(self.cfg.get(CONF_PERSONS) or self.hass.states.async_entity_ids("person"))
         if self._persons and self.cfg.get("arrival_learn", True):
             self._unsub_pers = async_track_state_change_event(self.hass, self._persons, self._on_person)
@@ -227,7 +232,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         return {**self.engine.export_state(), "control_enabled": self.control_enabled,
                 "plan_enabled": self.plan_enabled, "planner": self.planner.export_state(),
                 "vacation_on": self.vacation_on, "vacation_return": self.vacation_return, "kids_away": self.kids_away,
-                "occ": self.occ.export(), "arrivals": self.arrivals.export(), "calib": self.calib.export(),
+                "occ": self.occ.export(), "arrivals": self.arrivals.export(), "calib": self.calib.export(), "ptcop": self.ptcop.export(),
                 "cycles": self.cycles.export_state(), "dhw": self.dhw.export_state(),
                 "week": self.week.export_state(), "last_week": self.last_week,
                 "rooms": self.rooms_ctl.export_state(), "room_control": self.room_control,
@@ -762,11 +767,37 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             dhw_top=v.get("dhw_top"), dhw_set=v.get("pt_set"), t_source_in=v.get("t_source_in"),
             pomp_t_power_w=v.get("pt_pm_w"), disinfection=v.get("disinfection"),
             price=price, price_level=level, critical_ok=bool(status.get(1, {}).get("ok")),
-            price_rank=self.planner.rank_now(time.time()) if self.plan_enabled else None,
+            price_rank=self._dhw_rank(v) if self.plan_enabled else None,
+            dhw_eff=bool(self.dhw_eff.get("actief")),
             plan_offset=self._effective_offset() if self._plan_active() and steer is None else None,
             dhw_need=need, dhw_need_reason=need_reason, vacation=self.vacation_active(time.time()),
             supply_model=self._supply_ema if self.room_control else None,
             supply_weight=self._supply_weight if self.room_control else 0.0)
+
+    def _dhw_rank(self, v: dict) -> float | None:
+        """Rang van nu voor tapwater: stroomprijs gedeeld door de verwachte COP van Pomp T (warm bronwater telt mee).
+        Zonder genoeg prijzen: gewoon de prijsrang."""
+        now = time.time()
+        hour = now - now % 3600
+        hours = []
+        for i in range(24):
+            t = hour + i * 3600
+            p = self.planner._mean(t, t + 3600)  # noqa: SLF001
+            hours.append((p, self.v4.heating_at(t)))
+        top = _f(v.get("dhw_top")) if v else None
+        rank, cop_now = effective_rank(self.planner.price_now(now), _f(v.get("t_source_in")) if v else None,
+                                       hours, self.ptcop, max(45.0, top or 50.0))
+        if rank is None:
+            self.dhw_eff = {"actief": False}
+            return self.planner.rank_now(now)
+        cops = [(t, p, self.ptcop.cop(self.ptcop.source_for(h), 50.0)) for t, (p, h) in
+                zip((hour + i * 3600 for i in range(24)), hours) if p is not None]
+        best = sorted(cops, key=lambda x: x[1] / x[2] if x[1] >= 0 else x[1] * x[2])[:max(1, len(cops) // 4)]
+        self.dhw_eff_hours = sorted(t for t, _p, _c in best)
+        self.dhw_eff = {"actief": True, "rang_nu": round(rank, 2),
+                        "cop_pomp_t_nu": None if cop_now is None else round(cop_now, 2),
+                        **self.ptcop.summary()}
+        return rank
 
     def _effective_offset(self) -> float:
         """Prijs-offset waarmee de aanvoer meegaat: met de kamerregeling het gemiddelde van wat de kamers
@@ -1399,6 +1430,12 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             _LOGGER.warning("Servicemodus automatisch UIT")
         self.report.sample(values, decision)
         self.cop.update(values, bool(values.get("defrost")))
+        try:
+            self.ptcop.feed(time.time(), _f(values.get("pt_pm_energy")), _f(values.get("pt_hm_energy")),
+                            _f(values.get("pt_pm_w")), _f(values.get("t_source_in")), _f(values.get("dhw_top")),
+                            (_f(values.get("ao_pm_w")) or 0) > 300 or (_f(values.get("f_comp")) or 0) > 0)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Pomp T COP bijhouden mislukt: %s", err)
         try:
             self.v4.feed(values, decision)
             await self.v4.async_tick()

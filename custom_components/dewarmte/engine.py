@@ -154,6 +154,7 @@ class Inputs:
     price: float | None = None
     price_level: str | None = None
     price_rank: float | None = None         # 0 = goedkoopste moment komend etmaal, 1 = duurste (planner)
+    dhw_eff: bool = False                   # price_rank is prijs ÷ COP Pomp T (V4 punt 9)
     plan_offset: float | None = None        # prijs-offset van de kamerdoelen (planner)
     dhw_need: float | None = None          # minimaal tapwatersetpoint voor een geleerd tapmoment
     dhw_need_reason: str = ""
@@ -515,12 +516,13 @@ class Engine:
         if price is None:
             want, reason = s.dhw_floor, "geen prijs: minimum"
         elif price >= 0 and rank is not None:
+            what = "gunstigste (prijs ÷ COP Pomp T)" if inp.dhw_eff else "goedkoopste"
             if rank <= s.dhw_rank_max:
-                want, reason = s.dhw_temp_cheap, f"goedkoopste {s.dhw_rank_max:.0%} van het etmaal"
+                want, reason = s.dhw_temp_cheap, f"{what} {s.dhw_rank_max:.0%} van het etmaal"
             elif rank <= s.dhw_rank_mid:
-                want, reason = s.dhw_temp_normal, f"goedkoopste {s.dhw_rank_mid:.0%} van het etmaal"
+                want, reason = s.dhw_temp_normal, f"{what} {s.dhw_rank_mid:.0%} van het etmaal"
             else:
-                want, reason = s.dhw_floor, "niet bij de goedkoopste uren: minimum"
+                want, reason = s.dhw_floor, f"niet bij de {what.split(' ')[0]} uren: minimum"
         elif price < 0:
             want, reason = s.dhw_max_negative, "negatieve prijs: maximaal laden"
         elif price < s.price_cheap:

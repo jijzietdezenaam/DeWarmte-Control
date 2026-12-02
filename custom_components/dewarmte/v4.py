@@ -446,6 +446,16 @@ class V4:
         self.save(1)
         self.c.async_update_listeners()
 
+    def heating_at(self, t: float) -> bool | None:
+        """Stookt de warmtepomp volgens het plan in het uur van t? None = geen plan voor dat uur."""
+        if not self.plan:
+            return None
+        pi, res = self.plan["pi"], self.plan["res"]
+        for j, h in enumerate(pi.hours):
+            if h["t"] <= t < h["t"] + 3600:
+                return res["supply"][j] is not None and res["plan"].heat_h[j] > 0
+        return None
+
     def _hour_index(self, now: float) -> int | None:
         if not self.plan:
             return None
@@ -559,7 +569,8 @@ class V4:
                           "buiten": round(h["to"], 1), "zon": h.get("sun"),
                           "kwh": plan.el_h[j], "kwh_huidig": cur.el_h[j],
                           "prijs": None if not pi.prices or pi.prices[j] is None else round(pi.prices[j], 3),
-                          "cop": None if res["supply"][j] is None else round(self.cop.cop(h["to"], res["supply"][j]), 2)})
+                          "cop": None if res["supply"][j] is None else round(self.cop.cop(h["to"], res["supply"][j]), 2),
+                          "tapwater_gunstig": any(abs(t - h["t"]) < 60 for t in self.c.dhw_eff_hours)})
         pct = None if cur.kwh_el <= 0 else round((cur.kwh_el - plan.kwh_el) / cur.kwh_el * 100)
         return {**base, "uitleg": self.plan["uitleg"], "berekend": time.strftime("%H:%M", time.localtime(self.plan["t"])),
                 "doel": H.OBJECTIVES.get(pi.objective, pi.objective),
@@ -567,6 +578,7 @@ class V4:
                 "eur_plan": plan.eur, "eur_huidige_regeling": cur.eur,
                 "co2_kg_plan": plan.co2_kg, "co2_kg_huidige_regeling": cur.co2_kg,
                 "warmte_kwh_plan": plan.kwh_th, "warmte_kwh_huidig": cur.kwh_th, "uren": hours,
+                "tapwater": self.c.dhw_eff,
                 "kamers": {pi.names.get(k, k): {"verwacht": v, "max_tekort": plan.worst.get(k)}
                            for k, v in plan.temps.items()}}
 

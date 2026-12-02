@@ -300,7 +300,7 @@ def _v4_view(r: Resolve, rooms: list[tuple[str, str, str]]) -> dict:
                           "(huidig {{ a.co2_kg_huidige_regeling }} kg){%% endif %%}\n\n{%% endif %%}"
                           "{{ '✅' if a.betrouwbaar else '⏳' }} {{ a.betrouwbaarheid }}\n\n"
                           "{%% if a.uren %%}| uur | aanvoer | buiten | prijs | kWh plan | kWh nu |\n|---|---|---|---|---|---|\n"
-                          "{%% for x in a.uren %%}| {{ x.tijd }} | {{ (x.aanvoer ~ ' °C' ~ (' +buffer' if x.buffer else '')) if x.aanvoer else 'uit' }} | "
+                          "{%% for x in a.uren %%}| {{ x.tijd }} | {{ (x.aanvoer ~ ' °C' ~ (' +buffer' if x.buffer else '')) if x.aanvoer else 'uit' }}{{ ' · tapwater' if x.tapwater_gunstig else '' }} | "
                           "{{ x.buiten }} | {{ x.prijs if x.prijs is not none else '–' }} | {{ x.kwh }} | {{ x.kwh_huidig }} |\n"
                           "{%% endfor %%}{%% endif %%}" % plan}
     acc_md = {"type": "markdown", "title": "Hoe goed voorspelt het model?",
