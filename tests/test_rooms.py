@@ -216,3 +216,17 @@ def test_fans_off_in_defrost_and_no_learning_when_fan_unknown():
     for i in range(10):
         ctl.observe(k, wall + 1000 + i * 300, 19.0 + 0.05 * i, 3.0, 35.0, True)
     assert len(rs.samples) == 0
+
+
+def test_window_contact_and_relearn():
+    from rooms import parse_room_config
+    c = parse_room_config("climate.k | K | sensor.k | climate.trv | number.o | number.c | 18,5 | 18 | raam=binary_sensor.r1,binary_sensor.r2")[0]
+    assert c.windows == ("binary_sensor.r1", "binary_sensor.r2")
+    ctl = RoomController(cfgs())
+    k = "climate.woonkamer"
+    wall = 1_800_000_000.0
+    ctl.window_contact(k, wall)
+    assert ctl.state[k].window_until >= wall + 120
+    ctl.models[k].theta[3] = -1.5
+    ctl.relearn(k)
+    assert ctl.models[k].theta[3] != -1.5 and ctl.models[k].n == 0

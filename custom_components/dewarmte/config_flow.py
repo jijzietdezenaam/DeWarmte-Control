@@ -136,6 +136,7 @@ def _room_schema(d: dict) -> vol.Schema:
         vol.Required("day", default=d.get("day", 20.0)): num(10, 25),
         vol.Required("night", default=d.get("night", 18.0)): num(10, 25),
         vol.Optional("fan", description={"suggested_value": d.get("fan")}): ent("fan"),
+        vol.Optional("windows", description={"suggested_value": d.get("windows")}): ent("binary_sensor", True),
         vol.Optional("trv_sensor", default=bool(d.get("trv_sensor"))): selector.BooleanSelector(),
         vol.Optional("capped", default=bool(d.get("capped"))): selector.BooleanSelector(),
     }

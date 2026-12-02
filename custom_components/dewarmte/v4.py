@@ -123,7 +123,7 @@ class V4:
         if flowing:
             vals["ts"] = _f(v.get("t_supply"))
         for key, info in self.c.room_info.items():
-            vals["T_" + key] = info.get("current")
+            vals["T_" + key] = None if info.get("window") else info.get("current")   # raam open: niet leren
             vals["G_" + key] = info.get("target")
             valve = info.get("valve")
             vals["u_" + key] = 0.0 if valve is None or not flowing else valve / 100
@@ -485,6 +485,26 @@ class V4:
         self.fallback_until, self.fallback_why = 0.0, None
         self.save(1)
         self.c.async_update_listeners()
+
+    def relearn(self, key: str, since: float) -> None:
+        """Huismodel van één kamer vergeten: beginwaarden, en de oude meetpunten van die kamer niet meer gebruiken."""
+        self.params[key] = H.RoomParams()
+        for r in self.samples.rows:
+            if r["t"] < since:
+                r.pop("T_" + key, None)
+                r.pop("u_" + key, None)
+
+    LEAK_D = -0.08          # vaste winst (K/u) onder deze waarde: kamer verliest structureel warmte
+
+    def leak_problems(self) -> list[str]:
+        """Kamers die volgens het huismodel structureel warmte verliezen (raam open of op een kier?)."""
+        names = {r.key: r.name for r in self.c.room_cfgs}
+        out = []
+        for k, p in self.params.items():
+            if p.fitted_at and k in names and p.named()["d"] < self.LEAK_D:
+                out.append(f"{names[k]} verliest structureel warmte (vaste winst {p.named()['d']:+.2f} K/u): "
+                           "raam open of op een kier? Daarna 'Kamermodel opnieuw leren'.")
+        return out
 
     def heating_at(self, t: float) -> bool | None:
         """Stookt de warmtepomp volgens het plan in het uur van t? None = geen plan voor dat uur."""

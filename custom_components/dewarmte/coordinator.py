@@ -730,6 +730,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
                 gd_p = self.gd.problem(now_)
                 if gd_p:
                     problems.append(gd_p)
+                problems.extend(self.v4.leak_problems())
             if self.room_control:
                 rs_ = self.rooms_ctl.state[cfg.key]
                 problems.extend(self.calib.problems(cfg.key, cfg.name, now_, bool(rs_.u)))
@@ -999,6 +1000,18 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             out.update({"bron": r["bron"], "uitleg": r["why"], "opwarmen_uur": round(r["lead"], 2),
                         "opwarmen_vanaf": time.strftime("%H:%M", time.localtime(r["t"] - r["lead"] * 3600))})
         return out
+
+    async def async_relearn(self, key: str) -> str:
+        """Kamermodel opnieuw leren: klepmodel, huismodel en kalibratiebewaking van deze kamer vergeten."""
+        name = next((c.name for c in self.room_cfgs if c.key == key), key)
+        self.rooms_ctl.relearn(key)
+        self.v4.relearn(key, time.time())
+        self.calib.diff.pop(key, None)
+        _LOGGER.warning("DeWarmte: kamermodel %s gewist, leert opnieuw vanaf nu", name)
+        await self._store.async_save(self._state())
+        self.v4.save(1)
+        self.async_update_listeners()
+        return name
 
     async def async_mark(self, text: str) -> None:
         """Aanpassing aan huis of installatie noteren (V4 punt 10)."""
@@ -1400,6 +1413,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         for cfg in self.room_cfgs:
             key, rs = cfg.key, ctl.state[cfg.key]
             trv = self.hass.states.get(cfg.trv)
+            if any((w := self.hass.states.get(e)) is not None and w.state == "on" for e in cfg.windows):
+                ctl.window_contact(key, now)                    # raamcontact open (V4)
             tr_raw = None if self._stale(cfg.sensor, now) else self._num(cfg.sensor)
             stale = tr_raw is None and cfg.sensor is not None
             trv_t = _f(trv.attributes.get("current_temperature")) if trv is not None else None

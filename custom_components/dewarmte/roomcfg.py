@@ -39,6 +39,8 @@ def to_line(d: dict) -> str:
         p.append(f"koud={_n(d['cold_day'])}/{_n(cn)}@{_n(d.get('cold_below') or 0)}")
     if d.get("kid"):
         p.append("kind")
+    if d.get("windows"):
+        p.append("raam=" + ",".join(d["windows"]))
     if d.get("occ_kind") in ("bed", "camera") and d.get("occ_entities"):
         p.append(f"bezet={d['occ_kind']}:" + ",".join(d["occ_entities"]))
     if d.get("sleep"):
@@ -104,6 +106,8 @@ def from_text(room_text: str | None, schedules_text: str | None, trv_rooms: list
                     kind, _, ents = v.partition(":")
                     d["occ_kind"] = kind.strip().lower()
                     d["occ_entities"] = [e.strip() for e in ents.split(",") if e.strip()]
+                elif k in ("raam", "window") and v:
+                    d["windows"] = [e.strip() for e in v.split(",") if e.strip()]
                 elif k in ("slaap", "sleep") and v:
                     d["sleep"] = v.strip()
                 elif k in ("slaap_weekend", "sleep_weekend") and v:

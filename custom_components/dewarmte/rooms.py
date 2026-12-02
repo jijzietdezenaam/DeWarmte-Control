@@ -50,6 +50,7 @@ class RoomCfg:
     away_night: float | None = None
     floor: float | None = None       # absoluut minimum kamerdoel (min=17,5), ook bij dure stroom
     kid: bool = False                # kinderkamer: volgt de schakelaar 'Kinderen afwezig' (token `kind`)
+    windows: tuple = ()              # raamcontacten (token `raam=binary_sensor.a,binary_sensor.b`)
 
 
 def _num(text: str) -> float:
@@ -78,6 +79,7 @@ def parse_room_config(text: str | None) -> list[RoomCfg]:
             continue
         fan = away = price = cday = cnight = cbelow = aday = anight = floor = None
         kid = False
+        windows: tuple = ()
         for extra in p[8:]:
             key, _, val = extra.partition("=")
             key = key.strip().lower()
@@ -86,6 +88,8 @@ def parse_room_config(text: str | None) -> list[RoomCfg]:
                     fan = extra
                 elif key in ("kind", "kid", "kinderkamer") and val.strip().lower() not in ("nee", "no", "0", "uit"):
                     kid = True
+                elif key in ("raam", "window") and val:
+                    windows = tuple(e.strip() for e in val.split(",") if e.strip())
                 elif key in ("afwezig", "away") and val and "/" in val:
                     a_, _, b_ = val.partition("/")
                     aday, anight = _num(a_), _num(b_) if b_.strip() else _num(a_)
@@ -104,7 +108,7 @@ def parse_room_config(text: str | None) -> list[RoomCfg]:
             except ValueError:
                 continue
         out.append(RoomCfg(p[0], p[1] or p[0], p[2], p[3], p[4], p[5], day, night, fan, away, price,
-                           cday, cnight, cbelow, aday, anight, floor, kid))
+                           cday, cnight, cbelow, aday, anight, floor, kid, windows))
     return out
 
 
@@ -268,6 +272,21 @@ class RoomController:
         self.manual: dict[str, tuple[float, float]] = {k: tuple(v) for k, v in (st.get("manual") or {}).items()
                                                        if k in self.rooms}
         self.state = {k: RoomState(integ=float((st.get("integ") or {}).get(k, 0.0))) for k in self.rooms}
+
+    def window_contact(self, key: str, wall: float) -> None:
+        """Raamcontact staat open: klep dicht en niet leren, tot 2 minuten nadat het weer dicht is."""
+        rs = self.state[key]
+        rs.window_until = max(rs.window_until, wall + 120)
+        rs.samples.clear()
+
+    def relearn(self, key: str) -> None:
+        """Geleerd kamermodel vergeten (bijv. na een lange tijd met open raam) en opnieuw beginnen."""
+        if key in self.models:
+            self.models[key] = RoomModel()
+            rs = self.state[key]
+            rs.integ = 0.0
+            rs.samples.clear()
+            rs.hist.clear()
 
     def export_state(self) -> dict:
         return {"models": {k: {**m.export(), "sensor": self.rooms[k].sensor} for k, m in self.models.items()},

@@ -12,6 +12,8 @@ async def async_setup_entry(hass, entry, async_add_entities):
     c = hass.data[DOMAIN][entry.entry_id]
     async_add_entities([ReportButton(c, entry), DisinfectStart(c, entry), DisinfectStop(c, entry), WeekButton(c, entry),
                         VentStart(c, entry), VentStop(c, entry), MonthButton(c, entry)])
+    if c.room_control:
+        async_add_entities(RelearnButton(c, entry, cfg) for cfg in c.room_cfgs)
 
 
 class ReportButton(CoordinatorEntity, ButtonEntity):
@@ -116,3 +118,22 @@ class MonthButton(CoordinatorEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         await self.coordinator.async_send_monthly(current=True)
+
+
+class RelearnButton(CoordinatorEntity, ButtonEntity):
+    """Kamermodel opnieuw leren (bijv. na een lange tijd met open raam)."""
+
+    _attr_has_entity_name = True
+    _attr_icon = "mdi:school-outline"
+
+    def __init__(self, coordinator, entry, cfg) -> None:
+        super().__init__(coordinator)
+        from homeassistant.const import EntityCategory
+        self._attr_entity_category = EntityCategory.CONFIG
+        self._key = cfg.key
+        self._attr_name = f"Kamermodel opnieuw leren {cfg.name}"
+        self._attr_unique_id = f"{entry.entry_id}_relearn_{cfg.key.split('.', 1)[1]}"
+        self._attr_device_info = main_device(entry)
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_relearn(self._key)

@@ -132,7 +132,8 @@
             "night": "Night temperature",
             "fan": "Radiator fans (optional)",
             "trv_sensor": "Measures with the TRV's own sensor",
-            "capped": "Absolute maximum (bedroom)"
+            "capped": "Absolute maximum (bedroom)",
+            "windows": "Window contacts (open = valve closed, no learning)"
           },
           "sections": {
             "afwezig": {
@@ -180,7 +181,8 @@
             "night": "Night temperature",
             "fan": "Radiator fans (optional)",
             "trv_sensor": "Measures with the TRV's own sensor",
-            "capped": "Absolute maximum (bedroom)"
+            "capped": "Absolute maximum (bedroom)",
+            "windows": "Window contacts (open = valve closed, no learning)"
           },
           "sections": {
             "afwezig": {
