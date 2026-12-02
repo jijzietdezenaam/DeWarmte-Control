@@ -596,7 +596,8 @@ class V4:
         ok, why = self.reliable()
         steer, steer_why = self.steer_check()
         base = {"status": self.status, "stuurt": steer, "sturen": steer_why, "betrouwbaar": ok,
-                "betrouwbaarheid": why}
+                "betrouwbaarheid": why, "uitleg": None, "doel": None, "uren": [], "co2_kg_plan": None,
+                "co2_kg_huidige_regeling": None}
         if not self.plan:
             return base
         pi, res = self.plan["pi"], self.plan["res"]

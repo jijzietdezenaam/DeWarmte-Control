@@ -960,7 +960,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         names = {p: ((st := self.hass.states.get(p)) and st.attributes.get("friendly_name")) or p for p in self._persons}
         out = {"thuiskomsten_per_dag": self.arrivals.summary(),
                "geleerde_thuiskomsten": len(self.arrivals.rec),
-               "afstand": {names.get(p, p): v for p, v in self.approach.summary(now).items()}}
+               "afstand": {names.get(p, p): v for p, v in self.approach.summary(now).items()},
+               "bron": None, "uitleg": None, "opwarmen_uur": None, "opwarmen_vanaf": None}
         if r is not None:
             out.update({"bron": r["bron"], "uitleg": r["why"], "opwarmen_uur": round(r["lead"], 2),
                         "opwarmen_vanaf": time.strftime("%H:%M", time.localtime(r["t"] - r["lead"] * 3600))})
