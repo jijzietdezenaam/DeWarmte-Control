@@ -339,10 +339,14 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             return d.get("power_mode_reason", "")
         if p["register"] == 773:
             if p["value"]:
+                if d.get("v4_steer") and not d.get("source_support"):
+                    return "V4-plan: stoken dit uur (bufferen/opwarmen volgens plan)"
                 return "bronondersteuning Pomp T" if d.get("source_support") else (
                     "warmtevraag" if d.get("heat_demand") else "basislast")
-            return "geen warmtevraag"
+            return "V4-plan: dit uur niet stoken" if d.get("v4_steer") else "geen warmtevraag"
         if p["register"] == 769:
+            if d.get("v4_steer") and not d.get("source_support"):
+                return f"V4-plan: aanvoer {d.get('supply_target')} °C dit uur"
             src = ("warmtevraag" if d.get("heat_demand") else "basislast" if d.get("base_load")
                    else "bronondersteuning" if d.get("source_support") else "uitdraaien zonder vraag")
             return (f"{src}: stooklijn {d.get('base_curve')} + preset {d.get('feedforward')} + klep {d.get('trim')}"
