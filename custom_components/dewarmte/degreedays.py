@@ -51,7 +51,7 @@ class DegreeDays:
 
     # ---------------------------------------------------------------- invoer
     def feed(self, now: float, to: float | None, el_kwh: float | None, th_kwh: float | None,
-             support: bool) -> None:
+             support: bool, pt_kwh: float | None = None, price: float | None = None) -> None:
         """Elke regelcyclus: buitentemperatuur, meterstanden (kWh, oplopend) en of er bronondersteuning is."""
         day = _day(now)
         c = self._cur
@@ -60,7 +60,7 @@ class DegreeDays:
             c = None
         if c is None:
             c = self._cur = {"d": day, "to_sum": 0.0, "to_n": 0, "el": 0.0, "th": 0.0, "last_el": el_kwh,
-                             "last_th": th_kwh, "sup_el": 0.0, "t0": now}
+                             "last_th": th_kwh, "sup_el": 0.0, "t0": now, "pt": 0.0, "last_pt": pt_kwh, "eur": 0.0}
         if to is not None:
             c["to_sum"] += to
             c["to_n"] += 1
@@ -68,9 +68,18 @@ class DegreeDays:
             if c["last_el"] is not None and 0 <= el_kwh - c["last_el"] < 5:
                 d = el_kwh - c["last_el"]
                 c["el"] += d
+                if price is not None:
+                    c["eur"] = c.get("eur", 0.0) + d * price
                 if support:
                     c["sup_el"] += d
             c["last_el"] = el_kwh
+        if pt_kwh is not None:
+            last = c.get("last_pt")
+            if last is not None and 0 <= pt_kwh - last < 5:
+                c["pt"] = c.get("pt", 0.0) + pt_kwh - last
+                if price is not None:
+                    c["eur"] = c.get("eur", 0.0) + (pt_kwh - last) * price
+            c["last_pt"] = pt_kwh
         if th_kwh is not None:
             if c["last_th"] is not None and 0 <= th_kwh - c["last_th"] < 30:
                 c["th"] += th_kwh - c["last_th"]
@@ -82,7 +91,8 @@ class DegreeDays:
         to = c["to_sum"] / c["to_n"]
         month = int(c["d"][5:7])
         self.days[c["d"]] = {"gd": round(gd(to, month), 2), "kwh": round(max(0.0, c["el"] - c["sup_el"]), 2),
-                             "th": round(c["th"], 2), "to": round(to, 1)}
+                             "th": round(c["th"], 2), "to": round(to, 1),
+                             "pt_kwh": round(c.get("pt", 0.0) + c["sup_el"], 2), "eur": round(c.get("eur", 0.0), 2)}
         self._trim()
 
     def add_day(self, day: str, mean_to: float, kwh: float, th: float | None = None) -> None:

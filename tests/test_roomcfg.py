@@ -36,3 +36,18 @@ def test_round_trip_keeps_behaviour():
 def test_no_subentries_keeps_text():
     entry = types.SimpleNamespace(data={}, options={"room_control_config": TEXT}, subentries={})
     assert R.effective_cfg(entry)["room_control_config"] == TEXT
+
+
+def test_subviews_merge_keeps_own_views():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("dwinit_helpers", os.path.join(
+        os.path.dirname(__file__), "..", "custom_components", "dewarmte", "__init__.py"))
+    src = open(spec.origin).read()
+    ns: dict = {}
+    exec(src[src.index('PREFIX = "dw-"'):src.index("async def _write_into")], ns)
+    content = {"views": [{"title": "Overzicht", "path": "overzicht", "cards": []}, {"title": "Plan", "path": "plan"}]}
+    cfg = {"views": [{"path": "home"}, {"path": "dw-oud"}, {"path": "klimaat"}]}
+    new = ns["merge_views"](cfg, ns["subviews"](content, "dashboard-thuis"))
+    paths = [v["path"] for v in new["views"]]
+    assert paths == ["home", "klimaat", "dw-overzicht", "dw-plan"]
+    assert new["views"][2]["subview"] and new["views"][2]["back_path"] == "/dashboard-thuis/klimaat"

@@ -11,7 +11,7 @@ from .sensor import main_device
 async def async_setup_entry(hass, entry, async_add_entities):
     c = hass.data[DOMAIN][entry.entry_id]
     async_add_entities([ReportButton(c, entry), DisinfectStart(c, entry), DisinfectStop(c, entry), WeekButton(c, entry),
-                        VentStart(c, entry), VentStop(c, entry)])
+                        VentStart(c, entry), VentStop(c, entry), MonthButton(c, entry)])
 
 
 class ReportButton(CoordinatorEntity, ButtonEntity):
@@ -100,3 +100,19 @@ class VentStop(CoordinatorEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         await self.coordinator.async_stop_vent()
+
+
+class MonthButton(CoordinatorEntity, ButtonEntity):
+    """Tussenstand van het maandrapport (lopende maand) versturen; op de 1e komt het rapport vanzelf."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Maandrapport nu versturen"
+    _attr_icon = "mdi:calendar-month"
+
+    def __init__(self, coordinator, entry) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_month_now"
+        self._attr_device_info = main_device(entry)
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_send_monthly(current=True)

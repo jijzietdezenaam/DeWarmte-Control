@@ -26,7 +26,7 @@ RAW_ENABLED = frozenset({"r1_33", "r1_34", "r2_5", "r2_50", "r2_51", "r2_58", "r
 # Grote of steeds wisselende attributen niet in de recorder (database) bewaren: ze blijven
 # gewoon zichtbaar in HA en op het dashboard, alleen de geschiedenis ervan wordt niet opgeslagen.
 UNRECORDED = frozenset({
-    "acties", "tekst", "thuiskomsten_per_dag", "afstand", "per_week", "per_maand", "laatste_dagen", "aanpassingen", "voorspelling", "problemen", "planning", "kamers", "afkoelsnelheid", "prijsrang_nu", "prijs_nu", "reden",
+    "acties", "tekst", "thuiskomsten_per_dag", "afstand", "comfort", "v4", "vorige_maand", "vorig_jaar", "per_week", "per_maand", "laatste_dagen", "aanpassingen", "voorspelling", "problemen", "planning", "kamers", "afkoelsnelheid", "prijsrang_nu", "prijs_nu", "reden",
     "wijzigingen", "blokkades", "opmerkingen", "kamertekort_gefilterd", "geleerd", "laatste", "voorbereiding",
     "volgend_tapmoment", "actief", "looptijden_min", "1", "2", "5", "7", "14", "16",
     "uren", "uitleg", "verwachting", "per_dag", "gemeten", "voorbeeld", "gemiddelde_7_dagen",
@@ -174,6 +174,9 @@ V4_SENSORS: tuple[DWSensor, ...] = (
              value_fn=lambda d: d["c"].v4.status[:255], attrs_fn=lambda d: d["c"].v4.model_attrs()),
     DWSensor(key="v4_arrival", name="Thuiskomst", icon="mdi:home-import-outline",
              value_fn=lambda d: d["c"].arrival_state(), attrs_fn=lambda d: d["c"].arrival_attrs()),
+    DWSensor(key="v4_month", name="Maandrapport", icon="mdi:calendar-month",
+             value_fn=lambda d: (d["c"].month_report.get("titel") or d["c"].month_report.get("maand") or "nog geen")[:255],
+             attrs_fn=lambda d: d["c"].month_report),
     DWSensor(key="v4_degreedays", name="Verbruik per graaddag", icon="mdi:chart-line",
              native_unit_of_measurement="kWh/graaddag", state_class=SensorStateClass.MEASUREMENT,
              value_fn=lambda d: d["c"].gd.state(time.time()),

@@ -25,6 +25,7 @@ from .pomp_t import PtCop, effective_rank
 from .degreedays import DegreeDays
 from .digest import Digest, quiet
 from .roomcfg import effective_cfg
+from .monthly import Monthly, month_key, prev_month
 from . import registers as R
 from .bus import ModbusBus, ModbusError, ModbusTimeout, read_registers
 from .const import (CONF_CAPPED, CONF_ROOM_CFG, CONF_COLD_EXCLUDE, CONF_DOWN_TOPIC, CONF_NOTIFY, CONF_OUTDOOR, CONF_PRESENCE, CONF_PERSONS, CONF_RETURN, CONF_PRICE_SERVICE, CONF_SCHEDULES, CONF_PRICE, CONF_PRICE_LEVEL, CONF_ROOMS, CONF_TRV_ROOMS,
@@ -97,6 +98,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         self.ptcop = PtCop()                 # COP van Pomp T (V4 punt 9)
         self.gd = DegreeDays()               # kWh per graaddag (V4 punt 10)
         self.digest = Digest()               # dagoverzicht niet-urgente meldingen (V4 punt 11)
+        self.monthly = Monthly()             # maandrapport (V4 punt 13)
+        self.month_report: dict = {}
         self._unsub_min = None
         self.dhw_eff: dict = {}
         self.dhw_eff_hours: list[float] = []
@@ -159,6 +162,9 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         self.ptcop = PtCop(stored.get("ptcop"))
         self.gd = DegreeDays(stored.get("gd"))
         self.digest = Digest(stored.get("digest"))
+        self.monthly = Monthly(stored.get("monthly"))
+        if self.monthly.reports:
+            self.month_report = self.monthly.reports[sorted(self.monthly.reports)[-1]]
         self._persons = sorted(self.cfg.get(CONF_PERSONS) or self.hass.states.async_entity_ids("person"))
         if self._persons and self.cfg.get("arrival_learn", True):
             self._unsub_pers = async_track_state_change_event(self.hass, self._persons, self._on_person)
@@ -244,7 +250,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         return {**self.engine.export_state(), "control_enabled": self.control_enabled,
                 "plan_enabled": self.plan_enabled, "planner": self.planner.export_state(),
                 "vacation_on": self.vacation_on, "vacation_return": self.vacation_return, "kids_away": self.kids_away,
-                "occ": self.occ.export(), "arrivals": self.arrivals.export(), "calib": self.calib.export(), "ptcop": self.ptcop.export(), "gd": self.gd.export(), "digest": self.digest.export(),
+                "occ": self.occ.export(), "arrivals": self.arrivals.export(), "calib": self.calib.export(), "ptcop": self.ptcop.export(), "gd": self.gd.export(), "digest": self.digest.export(), "monthly": self.monthly.export(),
                 "cycles": self.cycles.export_state(), "dhw": self.dhw.export_state(),
                 "week": self.week.export_state(), "last_week": self.last_week,
                 "rooms": self.rooms_ctl.export_state(), "room_control": self.room_control,
@@ -543,8 +549,35 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
 
     async def _on_minute(self, _now=None) -> None:
         now = time.time()
+        if self.room_control:
+            self.monthly.feed_rooms(now, self.room_info)
         if self.digest.due(now, self.planner.s.report_time):
             await self.async_send_daily()
+        if self.monthly.due(now, self.planner.s.report_time):
+            await self.async_send_monthly()
+
+    async def async_send_monthly(self, current: bool = False) -> None:
+        """Maandrapport over de vorige maand (op de 1e), of de tussenstand van de lopende maand (knop)."""
+        now = time.time()
+        month = month_key(now) if current else prev_month(month_key(now))
+
+        def cop_for(src):
+            a = self.cop.attrs(src, "month") or {}
+            if a.get("periode") == month:
+                return a
+            prev = a.get("vorige_periode") or {}
+            return prev if prev.get("periode") == month else None
+        rep = self.monthly.build(month, self.gd.days, cop_for("ao"), cop_for("pt"), self.v4.energy)
+        title, text = self.monthly.text(rep)
+        if current:
+            title += " (tussenstand)"
+        self.month_report = {**rep, "titel": title, "tekst": text}
+        persistent_notification.async_create(self.hass, text, title=title, notification_id="dewarmte_maandrapport")
+        await self._notify(title, text)
+        if not current:
+            self.monthly.last_sent = month_key(now)
+        await self._store.async_save(self._state())
+        self.async_update_listeners()
 
     async def async_send_daily(self) -> None:
         """Dagelijks overzicht op de telefoon (V4 punt 11)."""
@@ -1494,7 +1527,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             _LOGGER.debug("Pomp T COP bijhouden mislukt: %s", err)
         try:
             self.gd.feed(time.time(), self._outdoor(values), _f(values.get("ao_pm_energy")),
-                         _f(values.get("ao_hm_energy")), bool((self._last_decision or {}).get("source_support")))
+                         _f(values.get("ao_hm_energy")), bool((self._last_decision or {}).get("source_support")),
+                         _f(values.get("pt_pm_energy")), self.planner.price_now(time.time()))
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug("Graaddagen bijhouden mislukt: %s", err)
         try:

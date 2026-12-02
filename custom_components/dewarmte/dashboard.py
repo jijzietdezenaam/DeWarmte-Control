@@ -280,7 +280,11 @@ def build(r: Resolve, rooms: list[str], price_entity: str | None = None,
         {"entity": s("starts_hour"), "name": "Starts", "type": "column", "color": "#ffd166",
          "group_by": {"func": "max", "duration": "1h"}}], hours=72, height=200,
         yaxis=[{"decimals": 0, "min": 0, "max": "~6", "apex_config": {"tickAmount": 3}}])
-    week_view = {"title": "Week", "path": "week", "icon": "mdi:calendar-week", "cards": [
+    month_md = {"type": "markdown", "title": "Maandrapport",
+                "content": "**{{ state_attr('%s', 'titel') or 'Nog geen maandrapport (komt op de 1e)' }}**\n\n"
+                           "{{ state_attr('%s', 'tekst') or '' }}" % (s("v4_month"), s("v4_month"))}
+    week_view = {"title": "Week en maand", "path": "week", "icon": "mdi:calendar-week", "cards": [
+        month_md, _press(r("button", "month_now"), "Tussenstand maandrapport versturen", "mdi:calendar-month"),
         week_md, {"type": "horizontal-stack", "cards": [
             tile(s("starts_hour"), "Starts laatste uur"), tile(s("starts_today"), "Starts vandaag")]},
         starts, alerts_md,

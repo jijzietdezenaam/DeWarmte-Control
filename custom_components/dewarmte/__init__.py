@@ -16,7 +16,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import slugify
 
 from . import dashboard, schema
-from .const import CONF_PRICE, CONF_ROOM_CFG, CONF_ROOMS, DOMAIN, PLATFORMS
+from .const import CONF_DASH_TARGET, CONF_PRICE, CONF_ROOM_CFG, CONF_ROOMS, DOMAIN, PLATFORMS
 from .coordinator import DeWarmteCoordinator
 from .rooms import parse_room_config
 from .roomcfg import ROOM, effective_cfg, from_text, rooms_of
@@ -97,6 +97,12 @@ async def _write_dashboard(hass: HomeAssistant, entry: ConfigEntry) -> None:
         shutil.move(tmp, out)
 
     await hass.async_add_executor_job(_write)
+    target = (cfg.get(CONF_DASH_TARGET) or "").strip().strip("/")
+    if target:
+        try:
+            await _write_into(hass, target, content)
+        except Exception:  # noqa: BLE001 - dashboard mag de regeling nooit tegenhouden
+            _LOGGER.exception("DeWarmte-pagina's in dashboard %s schrijven mislukt", target)
     if missing:
         _LOGGER.warning("Dashboard: %d entiteiten niet gevonden: %s", len(missing), ", ".join(missing[:10]))
 
@@ -111,3 +117,41 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         coordinator: DeWarmteCoordinator = hass.data[DOMAIN].pop(entry.entry_id)
         await coordinator.async_shutdown()
     return ok
+
+
+PREFIX = "dw-"
+
+
+def subviews(content: dict, target: str) -> list[dict]:
+    """DeWarmte-tabbladen als subpagina's (dw-…) voor een ander dashboard, met terugknop naar Klimaat."""
+    out = []
+    for v in content.get("views", []):
+        v = dict(v)
+        v["path"] = PREFIX + v.get("path", "pagina")
+        v["subview"] = True
+        v["back_path"] = f"/{target}/klimaat"
+        out.append(v)
+    return out
+
+
+def merge_views(cfg: dict, new: list[dict]) -> dict:
+    """Eigen views (dw-…) vervangen, alle andere views ongemoeid laten (op hun plek)."""
+    views = [v for v in cfg.get("views", []) if not str(v.get("path", "")).startswith(PREFIX)]
+    return {**cfg, "views": views + new}
+
+
+async def _write_into(hass: HomeAssistant, target: str, content: dict) -> None:
+    """V4 punt 13: DeWarmte-pagina's in het gekozen storage-dashboard zetten (alleen de eigen dw-pagina's)."""
+    ld = hass.data.get("lovelace")
+    dashboards = getattr(ld, "dashboards", None) if ld is not None else None
+    if dashboards is None and isinstance(ld, dict):
+        dashboards = ld.get("dashboards")
+    dash = (dashboards or {}).get(target)
+    if dash is None or getattr(dash, "config", {}).get("mode", "storage") != "storage":
+        _LOGGER.warning("Dashboard %s niet gevonden of geen UI-dashboard; DeWarmte-pagina's niet geschreven", target)
+        return
+    cfg = await dash.async_load(False)
+    new = merge_views(cfg, subviews(content, target))
+    if new != cfg:
+        await dash.async_save(new)
+        _LOGGER.info("DeWarmte-pagina's in dashboard %s bijgewerkt", target)
