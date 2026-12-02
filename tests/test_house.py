@@ -229,3 +229,18 @@ def test_euro_objective_moves_heat_to_cheap_hours():
     dear_eur = sum(eur["plan"].el_h[h] for h in range(8, 14))
     assert eur["plan"].eur <= kwh["plan"].eur + 1e-6 and dear_eur <= dear_kwh + 1e-6
     assert eur["plan"].viol == 0 and eur["plan"].co2_kg is not None
+
+
+def test_plan_respects_price_block():
+    rows = synth()
+    params = {k: H.RoomParams(TRUE[k], 0.1, 1.0, 100) for k in ROOMS}
+    t0 = rows[-96]["t"]
+    hours = [{"t": t0 + h * 3600, "to": 3.0, "sun": 0.0} for h in range(24)]
+    prices = [1.2 if 8 <= h < 14 else 0.25 for h in range(24)]
+    pi = H.PlanInput(now=t0, rooms=ROOMS, names={k: k for k in ROOMS}, temps={k: 19.2 for k in ROOMS},
+                     tms={k: 19.2 for k in ROOMS}, params=params, emitters={"a": 0.1, "b": 0.1},
+                     targets=[{"a": 19.0, "b": 19.0}] * 24, hours=hours, curve=[33] * 24,
+                     prices=prices, co2=[300] * 24, block_price=0.5)
+    res = H.make_plan(pi, H.CopMap())
+    assert all(res["plan"].el_h[h] == 0 for h in range(8, 14))
+    assert all(res["base"].el_h[h] == 0 for h in range(8, 14))

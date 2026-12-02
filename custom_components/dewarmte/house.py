@@ -551,6 +551,8 @@ class PlanInput:
     prices: list[float | None] = field(default_factory=list)    # €/kWh per uur (Tibber, incl. belasting)
     co2: list[float | None] = field(default_factory=list)       # g CO₂/kWh per uur (schatting, alleen tonen)
     objective: str = "eur_kwh"                              # waarop het plan stuurt
+    block_price: float | None = None                        # vanaf deze prijs niet stoken (tenzij kamer < block_floor)
+    block_floor: float = 16.0
 
 
 @dataclass
@@ -628,6 +630,10 @@ def simulate_plan(pi: PlanInput, cop: CopMap, supply: list[float | None], baseli
                 ts = pi.curve[j] if on else None
             else:
                 ts = supply[j]
+            pr = pi.prices[j] if j < len(pi.prices) else None
+            if ts is not None and pi.block_price and pr is not None and pr >= pi.block_price \
+                    and not any(T[k] < pi.block_floor for k in keys):
+                ts = None                                   # dure stroom: niet stoken (zoals de regeling)
             mean = sum(T.values()) / len(T) if T else 0.0
             q = 0.0
             new = {}

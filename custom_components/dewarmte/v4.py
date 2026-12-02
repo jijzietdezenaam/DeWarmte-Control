@@ -467,7 +467,8 @@ class V4:
                          caps={k: c.planner.s.room_max for k in self.rooms if k in c.planner.capped},
                          soft={k for k in self.rooms if k in c.trv_rooms},
                          prices=[c.planner._mean(h["t"], h["t"] + 3600) for h in hours],
-                         co2=[co2] * len(hours), objective=self.objective)
+                         co2=[co2] * len(hours), objective=self.objective,
+                         block_price=s.price_block or None, block_floor=s.block_floor)
         res = await self.hass.async_add_executor_job(H.make_plan, pi, self.cop)
         self.plan = {"pi": pi, "res": res, "t": now, "uitleg": H.explain(pi, res, self.cop)}
         self.status = "klaar"
