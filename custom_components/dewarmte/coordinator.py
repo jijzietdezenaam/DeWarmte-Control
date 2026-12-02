@@ -22,7 +22,7 @@ from .occupancy import Occupancy, parse as parse_occupancy
 from .arrival import Approach, Arrivals, distance_km, effective_return
 from . import registers as R
 from .bus import ModbusBus, ModbusError, ModbusTimeout, read_registers
-from .const import (CONF_CAPPED, CONF_ROOM_CFG, CONF_COLD_EXCLUDE, CONF_DOWN_TOPIC, CONF_NOTIFY, CONF_OUTDOOR, CONF_PRESENCE, CONF_RETURN, CONF_PRICE_SERVICE, CONF_SCHEDULES, CONF_PRICE, CONF_PRICE_LEVEL, CONF_ROOMS, CONF_TRV_ROOMS,
+from .const import (CONF_CAPPED, CONF_ROOM_CFG, CONF_COLD_EXCLUDE, CONF_DOWN_TOPIC, CONF_NOTIFY, CONF_OUTDOOR, CONF_PRESENCE, CONF_PERSONS, CONF_RETURN, CONF_PRICE_SERVICE, CONF_SCHEDULES, CONF_PRICE, CONF_PRICE_LEVEL, CONF_ROOMS, CONF_TRV_ROOMS,
                     CONF_UP_TOPIC, DOMAIN)
 from .engine import Engine, Inputs, Room, Settings
 from .insights import Alerts, CycleCounter, DhwLearner, DhwSettings, WeekStats
@@ -142,7 +142,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             self._unsub_occ = async_track_state_change_event(self.hass, occ_ents, self._on_occ)
             self._occ_refresh(time.time())
         self.arrivals = Arrivals(stored.get("arrivals"))
-        self._persons = sorted(self.hass.states.async_entity_ids("person"))
+        self._persons = sorted(self.cfg.get(CONF_PERSONS) or self.hass.states.async_entity_ids("person"))
         if self._persons and self.cfg.get("arrival_learn", True):
             self._unsub_pers = async_track_state_change_event(self.hass, self._persons, self._on_person)
             self._person_update(time.time())

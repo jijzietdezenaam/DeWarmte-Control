@@ -13,6 +13,7 @@ CONF_PRICE_LEVEL = "price_level_entity"
 CONF_BASIS = "setpoint_basis"
 CONF_NOTIFY = "notify_service"
 CONF_PRESENCE = "presence_entity"    # aan = iemand thuis
+CONF_PERSONS = "arrival_persons"     # personen voor thuiskomst/afstand (leeg = iedereen)
 CONF_RETURN = "return_entity"        # input_datetime: verwachte terugkomst (lang weg + op tijd opwarmen)
 CONF_PRICE_SERVICE = "price_service"  # bijv. tibber.get_prices
 CONF_SCHEDULES = "warm_periods"       # extra warme periodes per kamer (tekst)
