@@ -97,6 +97,7 @@ class Settings:
     dhw_source_min: float = 18.0
     dhw_source_supply: float = 30.0
     dhw_power_on_w: float = 100.0
+    dhw_pause_wait_min: float = 20.0       # tapwater niet ophogen zolang de warmtepomp in zijn herstartpauze staat
     legionella_temp: float = 60.0
     legionella_warn_days: float = 14.0
     dhw_usage_temp: float = 50.0          # boiler boven minimaal op een geleerd tapmoment (0 = uit)
@@ -206,6 +207,8 @@ class Engine:
         self._last_on: float | None = None
         self._dhw_target: float | None = None
         self._dhw_changed: float | None = None
+        self._comp_stop: float | None = None      # compressor laatst gestopt (voor de tapwater-wachttijd)
+        self._f_prev: float | None = None
 
     def export_state(self) -> dict:
         return {"v": 5, "offset": self.offset, "trim": self.trim, "last_hot": self.last_hot,
@@ -566,6 +569,21 @@ class Engine:
         elif inp.dhw_need is not None and inp.dhw_need > want:
             want, reason, urgent = inp.dhw_need, inp.dhw_need_reason or "tapmoment", True
         old = self._dhw_target
+        # warmtepomp net gestopt terwijl er warmtevraag is (herstartpauze): Pomp T niet nú laten starten, want die
+        # koelt de cv-kring af zonder dat er iets bijkomt. Ophogen wacht tot de compressor weer draait (max 20 min).
+        f = inp.f_comp
+        if f is not None:
+            if f <= 0 < (self._f_prev or 0) and not inp.defrost:
+                self._comp_stop = now
+            elif f > 0:
+                self._comp_stop = None
+            self._f_prev = f
+        pause = (self._comp_stop is not None and now - self._comp_stop < s.dhw_pause_wait_min * 60
+                 and self.season and self.demand)
+        if pause and not urgent and old is not None and want > old:
+            recovery = top is not None and top < s.dhw_floor - 2
+            return {"target": old, "reason": f"{reason}; wacht tot de warmtepomp weer draait", "recovery": recovery,
+                    "legionella_days": days, "legionella_warning": warn}
         if old is None or urgent or abs(want - old) >= 5 or (
                 self._dhw_changed is not None and now - self._dhw_changed >= s.dhw_hold_min * 60 and want != old):
             self._dhw_target, self._dhw_changed = want, now

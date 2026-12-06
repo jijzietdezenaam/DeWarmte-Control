@@ -879,8 +879,12 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             p = self.planner._mean(t, t + 3600)  # noqa: SLF001
             hours.append((p, self.v4.heating_at(t)))
         top = _f(v.get("dhw_top")) if v else None
-        rank, cop_now = effective_rank(self.planner.price_now(now), _f(v.get("t_source_in")) if v else None,
-                                       hours, self.ptcop, max(45.0, top or 50.0))
+        # bronwater van nu = het geleerde gemiddelde voor de huidige stand (stookt / staat stil), niet de momentwaarde:
+        # die piekt aan het eind van een warmtepompblok (vlak voor de stop) en maakte 'nu' dan ten onrechte het
+        # gunstigste moment, waarna Pomp T de kring leegtrok terwijl de warmtepomp in zijn herstartpauze stond.
+        src_now = self.ptcop.source_for(self.v4.heating_at(hour)) if (self.ptcop.src_on or self.ptcop.src_off) \
+            else (_f(v.get("t_source_in")) if v else None)
+        rank, cop_now = effective_rank(self.planner.price_now(now), src_now, hours, self.ptcop, max(45.0, top or 50.0))
         if rank is None:
             self.dhw_eff = {"actief": False}
             return self.planner.rank_now(now)

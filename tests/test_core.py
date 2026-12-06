@@ -656,3 +656,26 @@ def test_freeze_ends_when_room_keeps_cooling_after_target_change():
         t += 30 * 60 + 60
         cur -= 0.1
     assert d["trim"] > 0 and "doelwijziging" not in d["trim_reason"], d["trim_reason"]
+
+
+def test_dhw_waits_while_heat_pump_in_restart_pause():
+    e = eng.Engine(eng.Settings(keep_on_below=-10))
+    cold = rooms(100, 18.5, 20.5)
+    for t in range(0, 1800, 30):                          # warmtevraag, compressor draait, tapwater normaal
+        d = e.update(inp(t, rooms=cold, f_comp=40, price_rank=0.6))
+    assert d["heat_demand"] is True and d["dhw_setpoint_advice"] == 45.0
+    d = e.update(inp(1830, rooms=cold, f_comp=0, price_rank=0.6))       # warmtepomp stopt (overshoot)
+    d = e.update(inp(1860, rooms=cold, f_comp=0, price_rank=0.05))      # nu gunstig moment, maar pauze
+    assert d["dhw_setpoint_advice"] == 45.0
+    d = e.update(inp(1890, rooms=cold, f_comp=35, price_rank=0.05))     # draait weer: nu ophogen
+    assert d["dhw_setpoint_advice"] == 60.0
+
+
+def test_dhw_pause_ends_after_wait_and_ignores_no_demand():
+    e = eng.Engine(eng.Settings(keep_on_below=-10))
+    cold = rooms(100, 18.5, 20.5)
+    for t in range(0, 1800, 30):
+        e.update(inp(t, rooms=cold, f_comp=40, price_rank=0.6))
+    e.update(inp(1830, rooms=cold, f_comp=0, price_rank=0.6))
+    d = e.update(inp(1830 + 21 * 60, rooms=cold, f_comp=0, price_rank=0.05))
+    assert d["dhw_setpoint_advice"] == 60.0
