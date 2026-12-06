@@ -644,3 +644,15 @@ def test_expensive_power_blocks_heating_unless_room_below_floor():
     assert d["dhw_setpoint_advice"] == 45 and "40" in d["dhw_reason"]
     d = e.update(inp(120, rooms=rooms(100, 15.5, 20.5), price=1.26))  # kamer onder 16: toch, zo laag mogelijk
     assert d["supply_target"] is not None
+
+
+def test_freeze_ends_when_room_keeps_cooling_after_target_change():
+    """Na een doelwijziging niet eindeloos bevriezen als de kamer niet opwarmt (slaapkamer groot 2 K onder doel)."""
+    e = eng.Engine(eng.Settings())
+    run(e, 0, 6 * 3600, rooms=rooms(70, 19.5, 19.5))
+    t, cur, d = 6 * 3600, 19.4, None
+    for i in range(8):                                                   # 4 uur: kamer zakt verder, klep open
+        d = run(e, t, t + 30 * 60, rooms=rooms(100, cur, 20.5))
+        t += 30 * 60 + 60
+        cur -= 0.1
+    assert d["trim"] > 0 and "doelwijziging" not in d["trim_reason"], d["trim_reason"]

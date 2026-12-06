@@ -442,6 +442,11 @@ class Engine:
         vmax = sum(self._acc_valve) / len(self._acc_valve)
         self._acc_t0, self._acc_valve = now, []
         frozen = self._target_changed is not None and now - self._target_changed < s.trim_freeze_min * 60
+        prev, self._last_worst = getattr(self, "_last_worst", None), worst
+        # alleen bevriezen zolang de kamers ook echt opwarmen; groeit of blijft het tekort, of is het groot: omhoog
+        improving = prev is not None and worst < prev - 0.1
+        if frozen and now - self._target_changed >= 3600 and (not improving or worst >= 1.5):
+            frozen = False
         if vmax >= s.valve_high and worst >= s.trim_deficit_up and frozen:
             # opwarmen na een doelwijziging (ochtend, thuiskomen, prijs) is geen structureel tekort: niet omhoog
             self.trim_reason = f"opwarmen na doelwijziging (klep {vmax:.0f}%): gelijk"
