@@ -476,7 +476,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
                 or time.time() - self._auto_dis_t < 86400):
             return
         price = self.planner.price_now(time.time())
-        if price is not None and self.settings.price_block and price >= self.settings.price_block:
+        lim = self._block_limit(time.time())
+        if price is not None and lim is not None and price >= lim:
             return                                       # niet bij dure stroom
         rank = self.planner.rank_now(time.time())
         if (rank is not None and rank <= 0.1) or days >= limit + 1 or (rank is None and days >= limit):
@@ -866,7 +867,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             plan_offset=self._effective_offset() if self._plan_active() and steer is None else None,
             dhw_need=need, dhw_need_reason=need_reason, vacation=self.vacation_active(time.time()),
             supply_model=self._supply_ema if self.room_control else None,
-            supply_weight=self._supply_weight if self.room_control else 0.0)
+            supply_weight=self._supply_weight if self.room_control else 0.0,
+            block_limit=self._block_limit(time.time()), block_given=True)
 
     def _dhw_rank(self, v: dict) -> float | None:
         """Rang van nu voor tapwater: stroomprijs gedeeld door de verwachte COP van Pomp T (warm bronwater telt mee).
@@ -1415,10 +1417,29 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
                 target, why = pre, f"{why} +1 vóór dure stroom vanaf {time.strftime('%H:%M', time.localtime(blk))}"
         return target, why + ret_why
 
+    def _block_limit(self, now: float) -> float | None:
+        """Stroomprijs vanaf waar niet gestookt wordt (tenzij een kamer onder block_floor komt).
+        Iemand thuis: alleen de vaste grens (price_block). Niemand thuis: ook in de duurste uren van het komende
+        etmaal (block_share), mits zo'n uur echt duurder is dan gewoon (≥ 10 % boven de mediaan)."""
+        s = self.settings
+        lim = s.price_block or None
+        if not s.block_share or self._home():
+            return lim
+        hour = now - now % 3600
+        ps = [p_ for p_ in (self.planner._mean(hour + i * 3600, hour + (i + 1) * 3600)  # noqa: SLF001
+                            for i in range(24)) if p_ is not None]
+        if len(ps) < 8:
+            return lim
+        desc = sorted(ps, reverse=True)
+        rel = desc[max(1, round(s.block_share * len(ps))) - 1]
+        med = sorted(ps)[len(ps) // 2]
+        rel = max(rel, med * 1.1) if med > 0 else rel
+        return rel if lim is None else min(rel, lim)
+
     def _block_ahead(self, now: float) -> float | None:
         """Begint binnen 3 uur een uur met stroom ≥ de niet-stoken-grens (en is het nu nog goedkoper)? Dan dat tijdstip."""
-        lim = self.settings.price_block
-        if not lim:
+        lim = self._block_limit(now)
+        if lim is None:
             return None
         cur = self.planner._mean(now - now % 900, now - now % 900 + 900)  # noqa: SLF001
         if cur is None or cur >= lim:
@@ -1447,6 +1468,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         curve = self.settings.curve_start - self.settings.curve_slope * (to if to is not None else 5.0)
         ts_meas = v.get("t_supply") if v else None
         ts_ctrl = d.get("supply_target") or curve
+        # warmtepomp maakt echt warmte: compressor draait en ontdooit niet (antivries/stilstand: alleen pomp)
+        heat_on = bool(v) and (_f(v.get("f_comp")) or 0) > 0 and not v.get("defrost")
         targets: dict[str, float | None] = {}
         temps: dict[str, float | None] = {}
         jobs: list[tuple] = []
@@ -1505,7 +1528,9 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
                 ctrl_t = target + (self.engine.s.charge_k if v4c is None else v4c)
                 if key in p.capped:
                     ctrl_t = min(ctrl_t, max(target, p.s.room_max))
-            dec = ctl.decide(key, now, tr, ctrl_t, to, ts_ctrl, flowing)     # setpoint: geen klepgeschuif bij opstarten
+            t_rad = None if not cfg.rad or self._stale(cfg.rad, now) else self._num(cfg.rad)
+            dec = ctl.decide(key, now, tr, ctrl_t, to, ts_ctrl, flowing,     # setpoint: geen klepgeschuif bij opstarten
+                             ts_meas=_f(ts_meas) if flowing else None, heat_on=heat_on, t_rad=t_rad)
             if active:
                 write = dec["write"] or (not rs.trv_ok and now - rs.u_t >= 600)     # niet bevestigd: opnieuw
                 old_pct = None if rs.u is None else int(round(rs.u * 100))
@@ -1523,6 +1548,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
                 "mode": ctl.mode.get(key, "heat"), "manual": key in ctl.manual, "valve": valve_now,
                 "valve_want": None if dec["u"] is None else round(dec["u"] * 100), "valve_reason": dec["why"],
                 "fan": round(rs.fan * 100) if cfg.fan else None, "fan_ok": fan_ok if cfg.fan else None,
+                "radiator": t_rad,
                 "window": now < rs.window_until, "trv_ok": rs.trv_ok, "sensor_stale": stale,
                 "calib": self.calib.summary(key, now),
                 "charge_target": ctrl_t, "heating": flowing and (rs.u or 0) > 0,

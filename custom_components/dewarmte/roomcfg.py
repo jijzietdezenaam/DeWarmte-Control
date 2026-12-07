@@ -41,6 +41,8 @@ def to_line(d: dict) -> str:
         p.append("kind")
     if d.get("windows"):
         p.append("raam=" + ",".join(d["windows"]))
+    if d.get("radiator"):
+        p.append(f"rad={d['radiator']}")
     if d.get("occ_kind") in ("bed", "camera") and d.get("occ_entities"):
         p.append(f"bezet={d['occ_kind']}:" + ",".join(d["occ_entities"]))
     if d.get("sleep"):
@@ -108,6 +110,8 @@ def from_text(room_text: str | None, schedules_text: str | None, trv_rooms: list
                     d["occ_entities"] = [e.strip() for e in ents.split(",") if e.strip()]
                 elif k in ("raam", "window") and v:
                     d["windows"] = [e.strip() for e in v.split(",") if e.strip()]
+                elif k in ("rad", "radiator") and v:
+                    d["radiator"] = v.strip()
                 elif k in ("slaap", "sleep") and v:
                     d["sleep"] = v.strip()
                 elif k in ("slaap_weekend", "sleep_weekend") and v:

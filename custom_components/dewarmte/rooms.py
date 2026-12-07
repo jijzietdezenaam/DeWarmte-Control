@@ -51,6 +51,7 @@ class RoomCfg:
     floor: float | None = None       # absoluut minimum kamerdoel (min=17,5), ook bij dure stroom
     kid: bool = False                # kinderkamer: volgt de schakelaar 'Kinderen afwezig' (token `kind`)
     windows: tuple = ()              # raamcontacten (token `raam=binary_sensor.a,binary_sensor.b`)
+    rad: str | None = None           # aanvoertemperatuur bij de radiator/convector (token `rad=sensor.x`)
 
 
 def _num(text: str) -> float:
@@ -80,6 +81,7 @@ def parse_room_config(text: str | None) -> list[RoomCfg]:
         fan = away = price = cday = cnight = cbelow = aday = anight = floor = None
         kid = False
         windows: tuple = ()
+        rad = None
         for extra in p[8:]:
             key, _, val = extra.partition("=")
             key = key.strip().lower()
@@ -90,6 +92,8 @@ def parse_room_config(text: str | None) -> list[RoomCfg]:
                     kid = True
                 elif key in ("raam", "window") and val:
                     windows = tuple(e.strip() for e in val.split(",") if e.strip())
+                elif key in ("rad", "radiator") and val:
+                    rad = val.strip()
                 elif key in ("afwezig", "away") and val and "/" in val:
                     a_, _, b_ = val.partition("/")
                     aday, anight = _num(a_), _num(b_) if b_.strip() else _num(a_)
@@ -108,7 +112,7 @@ def parse_room_config(text: str | None) -> list[RoomCfg]:
             except ValueError:
                 continue
         out.append(RoomCfg(p[0], p[1] or p[0], p[2], p[3], p[4], p[5], day, night, fan, away, price,
-                           cday, cnight, cbelow, aday, anight, floor, kid, windows))
+                           cday, cnight, cbelow, aday, anight, floor, kid, windows, rad))
     return out
 
 
@@ -206,6 +210,8 @@ class RoomState:
     u_t: float = 0.0                         # wall van laatste klepwrite
     u_want: float | None = None              # gewenste klep (voor dashboard)
     fan: float = 0.0                         # gecommandeerde fan 0..1
+    fan_warm: bool = False                   # water bij de radiator warm genoeg om te blazen (hysterese)
+    cold: bool = False                       # stromend water niet warmer dan de kamer: klep dicht (hysterese)
     fan_t: float = 0.0
     fan_known: bool = True                   # False: fan-ESP onbereikbaar (fans draaien misschien op eigen noodregeling)
     fan_down_since: float | None = None
@@ -237,6 +243,11 @@ class RoomSettings:
     fan_min: float = 0.20
     fan_max: float = 0.50
     fan_min_s: float = 300.0
+    fan_ramp: float = 0.05         # fans geleidelijk: max. 5 % per minuut op en af (hoorbaar)
+    fan_water_k: float = 3.0       # fans pas aan als het water bij de radiator ≥ 3 K warmer is dan de kamer
+    fan_water_off_k: float = 1.5   # ... en uit (afbouwen) onder 1,5 K
+    cold_close_k: float = 1.0      # stromend water < kamer + 1 K (antivries, stilstand): klep dicht
+    cold_open_k: float = 2.0       # ... weer open vanaf kamer + 2 K
     window_drop_k: float = 0.8     # ≥ 0,8 K daling binnen 15 min (sensoren melden in stapjes, dus niet te gevoelig)
     window_s: float = 1800.0
     overheat_k: float = 0.5
@@ -329,6 +340,9 @@ class RoomController:
         if not rs.fan_known:
             rs.samples.clear()                                         # fanstand onbekend: niet leren
             return
+        if flowing and ts < tr + self.s.cold_close_k and rs.u > 0.05:
+            rs.samples.clear()                     # koud water door een open klep (antivries): koelt, niet leren
+            return
         rs.samples.append((wall, tr, rs.u, rs.fan, ts, to, 1.0 if flowing else 0.0))
         if wall - rs.last_learn < 600:
             return
@@ -347,7 +361,8 @@ class RoomController:
 
     # ------------------------------------------------------------ besluiten
     def decide(self, key: str, wall: float, tr: float | None, target: float | None, to: float | None,
-               ts: float | None, flowing: bool) -> dict:
+               ts: float | None, flowing: bool, ts_meas: float | None = None, heat_on: bool | None = None,
+               t_rad: float | None = None) -> dict:
         """Gewenste klep (0..1) en fan (0..1) plus of er nu geschreven moet worden."""
         s, rs, m, cfg = self.s, self.state[key], self.models[key], self.rooms[key]
         dt_h = 0.0 if rs.last_step is None else _clip((wall - rs.last_step) / 3600, 0.0, 0.1)
@@ -361,6 +376,12 @@ class RoomController:
                 inst = _clip((rs.tr_f - prev) / dt_h, -3.0, 3.0)
                 rs.rate += (1 - math.exp(-dt_h * 2)) * (inst - rs.rate)    # tijdconstante 30 min
         force = False
+        # stromend water dat niet warmer is dan de kamer (antivries, warmtepomp staat stil) koelt de kamer af
+        if flowing and ts_meas is not None and tr is not None and not hold:
+            if ts_meas < tr + s.cold_close_k:
+                rs.cold = True
+            elif ts_meas >= tr + s.cold_open_k:
+                rs.cold = False
         if tr is None:
             u, why = (rs.u if rs.u is not None else 0.5), "geen kamertemperatuur: klep ongewijzigd"
         elif self.mode.get(key) == "off":
@@ -369,6 +390,8 @@ class RoomController:
             u, why = (rs.u if rs.u is not None else 0.5), "geen kamerdoel"
         elif wall < rs.window_until:
             u, why, force = 0.0, "raam open (snelle temperatuurdaling): klep dicht", True
+        elif rs.cold and flowing and tr >= s.frost:
+            u, why, force = 0.0, f"water {ts_meas:.0f} °C niet warmer dan de kamer: klep dicht", True
         elif tr >= target + s.overheat_k:
             u, why, force = 0.0, f"{tr - target:.1f} K te warm: klep dicht", True
             rs.integ = min(rs.integ, 0.0)
@@ -406,17 +429,35 @@ class RoomController:
             write = False
         if tr is None and rs.u is None and not force:
             write = False          # na een herstart nog geen kamertemperatuur: klep niet blind op 50 % zetten
-        # fan: alleen bij circulatie en klep echt open
-        fan = 0.0
-        # ontdooien: koud water door de radiator, dan geen koude lucht de kamer in blazen
-        if cfg.fan and flowing and not self.defrost_active and u >= 0.3 and self.mode.get(key) != "off" \
-                and wall >= rs.window_until:
+        # fan: alleen als de warmtepomp echt warmte maakt, het water bij de radiator warm is en de klep open staat;
+        # nooit bij ontdooien, antivries of stilstand (dan blaast hij koude lucht de kamer in)
+        water = t_rad if t_rad is not None else ts_meas
+        if water is None or tr is None:
+            rs.fan_warm = True if heat_on is None else bool(heat_on)
+        elif water >= tr + s.fan_water_k:
+            rs.fan_warm = True
+        elif water < tr + s.fan_water_off_k:
+            rs.fan_warm = False
+        heat = flowing if heat_on is None else (flowing and heat_on)
+        want = 0.0
+        if cfg.fan and heat and rs.fan_warm and not self.defrost_active and u >= 0.3 \
+                and self.mode.get(key) != "off" and wall >= rs.window_until and not rs.cold:
             lift = _clip((u - 0.3) / 0.6, 0.0, 1.0)
             if tr is not None and target is not None and target - tr >= 0.3:
                 lift = 1.0
-            fan = round((s.fan_min + (s.fan_max - s.fan_min) * lift) * 20) / 20
-        fan_write = bool(cfg.fan) and abs(fan - rs.fan) >= 0.05 - 1e-9 and (
-            fan == 0.0 or rs.fan == 0.0 or wall - rs.fan_t >= s.fan_min_s)
+            want = round((s.fan_min + (s.fan_max - s.fan_min) * lift) * 20) / 20
+        # geleidelijk: max. fan_ramp per minuut op en af; alleen meteen uit als het water de kamer zou afkoelen
+        cur = rs.fan
+        if (water is not None and tr is not None and water <= tr) or self.defrost_active or rs.cold:
+            fan = 0.0                              # zou de kamer afkoelen: meteen uit
+        else:
+            dt_min = 1.0 if not rs.fan_t else _clip((wall - rs.fan_t) / 60, 0.0, 1.0)   # sinds laatste schrijfactie
+            step = s.fan_ramp * dt_min
+            fan = cur + _clip(want - cur, -step, step)
+            fan = round(fan * 100) / 100
+            if want == 0.0 and fan < s.fan_ramp / 2:
+                fan = 0.0
+        fan_write = bool(cfg.fan) and abs(fan - cur) >= 0.01 - 1e-9
         return {"u": u, "write": write, "fan": fan, "fan_write": fan_write, "why": why}
 
     def wrote_valve(self, key: str, u: float, wall: float) -> None:

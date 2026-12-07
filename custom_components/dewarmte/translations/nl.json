@@ -66,7 +66,8 @@
           "dhw_source_min": "Pomp T: bronwater minimaal (°C)",
           "dhw_source_supply": "Aanvoer tijdens bronondersteuning Pomp T (°C)",
           "notify_service": "Melding uurrapport ook naar notify-dienst (bijv. mobile_app_mijn_telefoon, optioneel)",
-          "price_block": "Niet stoken bij stroomprijs vanaf (€/kWh, 0 = uit)",
+          "price_block": "Niet stoken bij stroomprijs vanaf, ook als er iemand thuis is (€/kWh, 0 = uit)",
+          "block_share": "Niemand thuis: niet stoken in de duurste uren (deel van het etmaal, 0 = uit)",
           "block_floor": "... tenzij een kamer onder (°C) komt",
           "keep_on_below": "Basislast: unit blijft aan in stookseizoen onder (°C buiten)",
           "trv_sensor_rooms": "Kamers die meten met de sensor in de TRV (trager en minder zwaar meetellen)",
@@ -135,7 +136,8 @@
             "fan": "Radiatorventilatoren (optioneel)",
             "trv_sensor": "Meet met de sensor in de TRV (trager, telt minder zwaar)",
             "capped": "Absoluut maximum (slaapkamer)",
-            "windows": "Raamcontacten (open = klep dicht, niet leren)"
+            "windows": "Raamcontacten (open = klep dicht, niet leren)",
+            "radiator": "Aanvoertemperatuur bij de radiator (fans pas aan als dat water warm is)"
           },
           "sections": {
             "afwezig": {
@@ -184,7 +186,8 @@
             "fan": "Radiatorventilatoren (optioneel)",
             "trv_sensor": "Meet met de sensor in de TRV (trager, telt minder zwaar)",
             "capped": "Absoluut maximum (slaapkamer)",
-            "windows": "Raamcontacten (open = klep dicht, niet leren)"
+            "windows": "Raamcontacten (open = klep dicht, niet leren)",
+            "radiator": "Aanvoertemperatuur bij de radiator (fans pas aan als dat water warm is)"
           },
           "sections": {
             "afwezig": {

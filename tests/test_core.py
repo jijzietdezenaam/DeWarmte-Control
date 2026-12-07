@@ -679,3 +679,16 @@ def test_dhw_pause_ends_after_wait_and_ignores_no_demand():
     e.update(inp(1830, rooms=cold, f_comp=0, price_rank=0.6))
     d = e.update(inp(1830 + 21 * 60, rooms=cold, f_comp=0, price_rank=0.05))
     assert d["dhw_setpoint_advice"] == 60.0
+
+
+def test_block_limit_from_coordinator_overrides_fixed_limit():
+    s = eng.Settings(keep_on_below=-10)
+    cold = rooms(100, 18.5, 20.5)
+    e = eng.Engine(s)
+    for t in range(0, 1800, 30):                          # iemand thuis, € 0,45 < 0,50: stoken
+        d = e.update(inp(t, rooms=cold, price=0.45, block_limit=0.50, block_given=True))
+    assert d["heat_demand"] and d["supply_target"] is not None
+    e = eng.Engine(s)
+    for t in range(0, 1800, 30):                          # niemand thuis, € 0,45 is een duurste uur: niet stoken
+        d = e.update(inp(t, rooms=cold, price=0.45, block_limit=0.40, block_given=True))
+    assert d["supply_target"] is None

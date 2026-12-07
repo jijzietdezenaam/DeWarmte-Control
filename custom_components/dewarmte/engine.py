@@ -26,7 +26,8 @@ class Settings:
     heating_stop_outdoor: float = 18.0
     heating_start_outdoor: float = 16.0
     keep_on_below: float = 10.0            # basislast: hal/toilet/bijkeuken hebben geen TRV
-    price_block: float = 0.50              # stroom (€/kWh) vanaf deze prijs: niet stoken
+    price_block: float = 0.50              # stroom (€/kWh) vanaf deze prijs: niet stoken, ook als er iemand thuis is
+    block_share: float = 0.25              # niemand thuis: ook niet stoken in dit deel duurste uren van het etmaal
     block_floor: float = 16.0              # ... tenzij een kamer onder deze temperatuur komt
     # trage bijsturing op de klepstand (vervangt de directe kamerboost)
     trim_interval_min: float = 30.0
@@ -165,6 +166,8 @@ class Inputs:
     supply_model: float | None = None       # aanvoer volgens het geleerde kamermodel (kamerregeling)
     supply_weight: float = 0.0              # 0..1: hoeveel het kamermodel meetelt t.o.v. de stooklijn
     price_supply_lift: float = 0.0          # K aanvoer die alleen door voorverwarmen op prijs komt
+    block_limit: float | None = None        # niet-stoken-grens van nu (duurste uren / aanwezigheid), alleen
+    block_given: bool = False               # ... als block_given (anders vaste grens price_block)
     critical_ok: bool = False
     plan_on: bool | None = None             # V4-plan stuurt: pomp aan/uit dit uur (None = gewone regeling)
     plan_supply: float | None = None        # V4-plan stuurt: aanvoertemperatuur dit uur
@@ -235,8 +238,9 @@ class Engine:
                 self.season = True
 
         valid = [r for r in inp.rooms if r.valid]
-        if inp.price is not None and s.price_block > 0 and inp.price >= s.price_block:
-            notes.append(f"stroom € {inp.price:.2f} ≥ € {s.price_block:.2f}: niet stoken"
+        lim = self._block_lim(inp)
+        if inp.price is not None and lim is not None and inp.price >= lim:
+            notes.append(f"stroom € {inp.price:.2f} ≥ € {lim:.2f}: niet stoken"
                          f" (tenzij een kamer onder {s.block_floor:g} °C), tapwater alleen onder 40 °C")
         if not valid:
             notes.append("geen kamer met geldige temperatuur/doel")
@@ -274,7 +278,8 @@ class Engine:
             base = curve + w * (inp.supply_model - curve)       # geleerd kamermodel neemt de stooklijn geleidelijk over
         base_load = self.season and ta_eff < (s.vacation_base_below if inp.vacation else s.keep_on_below)
         steer = inp.plan_on is not None
-        block = inp.price is not None and s.price_block > 0 and inp.price >= s.price_block
+        lim = self._block_lim(inp)
+        block = inp.price is not None and lim is not None and inp.price >= lim
         block_cold = [r.name for r in valid if r.current is not None and r.current < s.block_floor]
         if steer:
             # V4-plan stuurt: aan/uit en aanvoer komen uit het plan; bijsturing en offset leren dan niet mee
@@ -523,6 +528,12 @@ class Engine:
                    else f"onder {s.normal_floor_below:g} °C: minimaal Normaal")
         return value, why
 
+    def _block_lim(self, inp: Inputs) -> float | None:
+        """Prijs vanaf waar niet gestookt wordt: van de coördinator (duurste uren, aanwezigheid) of de vaste grens."""
+        if inp.block_given:
+            return inp.block_limit
+        return self.s.price_block if self.s.price_block > 0 else None
+
     def _dhw(self, inp: Inputs, now: float) -> dict:
         s = self.s
         top = inp.dhw_top
@@ -556,8 +567,9 @@ class Engine:
             want = min(want, s.dhw_max)
         want = max(want, s.dhw_floor)
         urgent = price is not None and price < 0
-        if price is not None and s.price_block > 0 and price >= s.price_block:
-            want, reason, urgent = s.dhw_floor, f"stroom ≥ € {s.price_block:.2f}: alleen bijwarmen onder 40 °C", True
+        lim = self._block_lim(inp)
+        if price is not None and lim is not None and price >= lim:
+            want, reason, urgent = s.dhw_floor, f"stroom ≥ € {lim:.2f}: alleen bijwarmen onder 40 °C", True
             if not inp.vacation:
                 old = self._dhw_target
                 self._dhw_target, self._dhw_changed = min(want, old) if old else want, now

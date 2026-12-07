@@ -52,3 +52,12 @@ def test_subviews_merge_keeps_own_views():
     paths = [v["path"] for v in new["views"]]
     assert paths == ["home", "klimaat", "dw-overzicht", "dw-plan"]
     assert new["views"][2]["subview"] and new["views"][2]["back_path"] == "/dashboard-thuis/klimaat"
+
+
+def test_radiator_roundtrip():
+    d = {"key": "climate.w", "name": "W", "sensor": "sensor.t", "trv": "climate.trv", "opening": "number.o",
+         "closing": "number.c", "day": 20, "night": 19, "fan": "fan.j", "radiator": "sensor.jaga"}
+    line = R.to_line(d)
+    assert "rad=sensor.jaga" in line
+    back = R.from_text(line, "")[0]
+    assert back["radiator"] == "sensor.jaga"

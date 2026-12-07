@@ -70,7 +70,7 @@ def test_learning_and_tracking():
         mean = sum(e) / len(e)
         print(f"{k}: gemiddelde afwijking {mean:.2f} K, max {max(e):.2f} K, klepwrites {writes[k]} in 4 dagen")
         assert mean < 0.35 and max(e) < 1.0, (k, mean, max(e))
-        assert writes[k] < 4 * 24 * 1.5, writes              # gemiddeld < 1,5 klepwijziging per uur
+        assert writes[k] < 4 * 24 * 1.6, writes              # gemiddeld < 1,6 klepwijziging per uur (fanhelling)
     assert m["climate.woonkamer"].confidence == 1.0
     assert abs(m["climate.woonkamer"].b - 0.06) < 0.04 and abs(m["climate.finn"].a - 0.16) < 0.08
     ts_last = [ts for t, r, ts, w in log if t > 3]
@@ -205,7 +205,7 @@ def test_fans_off_in_defrost_and_no_learning_when_fan_unknown():
     wall = 1_800_000_000.0
     ctl.state[k].u, ctl.state[k].trv_ok = 0.8, True
     d = ctl.decide(k, wall, 19.0, 20.5, 3.0, 35.0, True)
-    assert d["fan"] >= 0.2
+    assert d["fan"] == 0.05 and d["fan_write"]                 # geleidelijk aan: 5 % per minuut
     ctl.wrote_fan(k, d["fan"], wall)
     ctl.set_defrost(True, wall + 60)
     d2 = ctl.decide(k, wall + 60, 19.0, 20.5, 3.0, 35.0, True)
@@ -230,3 +230,56 @@ def test_window_contact_and_relearn():
     ctl.models[k].theta[3] = -1.5
     ctl.relearn(k)
     assert ctl.models[k].theta[3] != -1.5 and ctl.models[k].n == 0
+
+
+def test_cold_water_closes_valve_and_stops_fans():
+    ctl = RoomController(cfgs())
+    k = "climate.woonkamer"
+    wall = 1_800_000_000.0
+    rs = ctl.state[k]
+    rs.u, rs.trv_ok = 1.0, True
+    # antivries: pomp draait, compressor niet, water 14 °C in een kamer van 16 °C
+    d = ctl.decide(k, wall, 16.0, 20.0, 7.0, 28.0, True, ts_meas=14.0, heat_on=False)
+    assert d["u"] == 0.0 and d["write"] and "niet warmer" in d["why"] and d["fan"] == 0.0
+    # warm water komt: pas weer open vanaf kamer + 2 K (hysterese)
+    d = ctl.decide(k, wall + 60, 16.0, 20.0, 7.0, 28.0, True, ts_meas=17.5, heat_on=True)
+    assert d["u"] == 0.0
+    d = ctl.decide(k, wall + 120, 16.0, 20.0, 7.0, 28.0, True, ts_meas=18.5, heat_on=True)
+    assert d["u"] == 1.0
+
+
+def test_fans_only_with_heat_and_ramp_5_percent_per_minute():
+    ctl = RoomController(cfgs())
+    k = "climate.woonkamer"
+    wall = 1_800_000_000.0
+    rs = ctl.state[k]
+    rs.u, rs.trv_ok = 1.0, True
+    # pomp draait zonder compressor (antivries) en water lauw: geen fans
+    d = ctl.decide(k, wall, 18.0, 20.0, 7.0, 30.0, True, ts_meas=25.0, heat_on=False, t_rad=19.0)
+    assert d["fan"] == 0.0 and not d["fan_write"]
+    # compressor draait, maar water bij de Jaga nog maar 20 °C (< kamer + 3 K): nog geen fans
+    d = ctl.decide(k, wall + 60, 18.0, 20.0, 7.0, 30.0, True, ts_meas=28.0, heat_on=True, t_rad=20.0)
+    assert d["fan"] == 0.0
+    # warm water bij de Jaga: geleidelijk aan, 5 % per minuut tot 50 %
+    pcts = []
+    for i in range(12):
+        t = wall + 120 + i * 60
+        d = ctl.decide(k, t, 18.0, 20.0, 7.0, 30.0, True, ts_meas=30.0, heat_on=True, t_rad=26.0)
+        if d["fan_write"]:
+            ctl.wrote_fan(k, d["fan"], t)
+        pcts.append(round(ctl.state[k].fan * 100))
+    assert pcts[:3] == [5, 10, 15] and pcts[-1] == 50
+    # compressor stopt, water nog warm: geleidelijk af
+    t0 = wall + 120 + 12 * 60
+    d = ctl.decide(k, t0, 18.0, 20.0, 7.0, 30.0, True, ts_meas=27.0, heat_on=False, t_rad=25.0)
+    assert d["fan"] == 0.45
+    ctl.wrote_fan(k, d["fan"], t0)
+    # water bij de Jaga niet meer warmer dan de kamer: meteen uit
+    d = ctl.decide(k, t0 + 60, 18.0, 20.0, 7.0, 30.0, True, ts_meas=17.0, heat_on=False, t_rad=17.5)
+    assert d["fan"] == 0.0 and d["fan_write"]
+
+
+def test_radiator_token():
+    from rooms import parse_room_config
+    c = parse_room_config("climate.k | K | sensor.k | climate.trv | number.o | number.c | 20 | 19 | fan.j | rad=sensor.jaga")[0]
+    assert c.rad == "sensor.jaga" and c.fan == "fan.j"
