@@ -213,6 +213,7 @@ class RoomState:
     fan_target: float = 0.0                  # waar de fan-helling naartoe loopt
     fan_warm: bool = False                   # water bij de radiator warm genoeg om te blazen (hysterese)
     cold: bool = False                       # stromend water niet warmer dan de kamer: klep dicht (hysterese)
+    cold_ts: float = 0.0                     # watertemperatuur toen dat werd vastgesteld
     fan_t: float = 0.0
     fan_known: bool = True                   # False: fan-ESP onbereikbaar (fans draaien misschien op eigen noodregeling)
     fan_down_since: float | None = None
@@ -381,7 +382,7 @@ class RoomController:
         # stromend water dat niet warmer is dan de kamer (antivries, warmtepomp staat stil) koelt de kamer af
         if flowing and ts_meas is not None and tr is not None and not hold:
             if ts_meas < tr + s.cold_close_k:
-                rs.cold = True
+                rs.cold, rs.cold_ts = True, ts_meas
             elif ts_meas >= tr + s.cold_open_k:
                 rs.cold = False
         if tr is None:
@@ -392,8 +393,9 @@ class RoomController:
             u, why = (rs.u if rs.u is not None else 0.5), "geen kamerdoel"
         elif wall < rs.window_until:
             u, why, force = 0.0, "raam open (snelle temperatuurdaling): klep dicht", True
-        elif rs.cold and flowing and tr >= s.frost:
-            u, why, force = 0.0, f"water {ts_meas:.0f} °C niet warmer dan de kamer: klep dicht", True
+        elif rs.cold and tr >= s.frost:
+            # dicht houden tot er weer warm water komt (ook als de antivriespomp tussendoor even stilstaat)
+            u, why, force = 0.0, f"water {rs.cold_ts:.0f} °C niet warmer dan de kamer: klep dicht", True
         elif tr >= target + s.overheat_k:
             u, why, force = 0.0, f"{tr - target:.1f} K te warm: klep dicht", True
             rs.integ = min(rs.integ, 0.0)

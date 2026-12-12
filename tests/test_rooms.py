@@ -293,3 +293,20 @@ def test_radiator_token():
     from rooms import parse_room_config
     c = parse_room_config("climate.k | K | sensor.k | climate.trv | number.o | number.c | 20 | 19 | fan.j | rad=sensor.jaga")[0]
     assert c.rad == "sensor.jaga" and c.fan == "fan.j"
+
+
+def test_valves_stay_closed_while_antifreeze_pump_pauses():
+    ctl = RoomController(cfgs())
+    k = "climate.woonkamer"
+    wall = 1_800_000_000.0
+    rs = ctl.state[k]
+    rs.u, rs.trv_ok = 1.0, True
+    d = ctl.decide(k, wall, 18.0, 20.0, 3.0, 28.0, True, ts_meas=15.0, heat_on=False)
+    assert d["u"] == 0.0
+    ctl.wrote_valve(k, 0.0, wall)
+    # pomp even stil (geen doorstroming): klep blijft dicht, geen heen-en-weer
+    d = ctl.decide(k, wall + 120, 18.0, 20.0, 3.0, 28.0, False, ts_meas=None, heat_on=False)
+    assert d["u"] == 0.0 and not d["write"]
+    # warmtepomp start, water warm: weer open
+    d = ctl.decide(k, wall + 600, 18.0, 20.0, 3.0, 28.0, True, ts_meas=27.0, heat_on=True)
+    assert d["u"] == 1.0
