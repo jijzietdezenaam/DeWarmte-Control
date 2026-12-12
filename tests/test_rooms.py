@@ -38,6 +38,10 @@ def simulate(days=4, seed=1, window_at=None):
                 ctl.wrote_valve(k, d["u"], wall); writes[k] += 1
             if d["fan_write"]:
                 ctl.wrote_fan(k, d["fan"], wall)
+            for j in range(5):                                   # fanhelling: elke 12 s een stap van 1 %
+                f = ctl.fan_tick(k, wall + j * 12)
+                if f is not None:
+                    ctl.wrote_fan(k, f, wall + j * 12)
             p = TRUE[k]
             rs = ctl.state[k]
             u = rs.u or 0.0
@@ -205,8 +209,9 @@ def test_fans_off_in_defrost_and_no_learning_when_fan_unknown():
     wall = 1_800_000_000.0
     ctl.state[k].u, ctl.state[k].trv_ok = 0.8, True
     d = ctl.decide(k, wall, 19.0, 20.5, 3.0, 35.0, True)
-    assert d["fan"] == 0.05 and d["fan_write"]                 # geleidelijk aan: 5 % per minuut
-    ctl.wrote_fan(k, d["fan"], wall)
+    assert d["fan_target"] == 0.30 and not d["fan_write"]      # geleidelijk aan via fan_tick
+    ctl.wrote_fan(k, ctl.fan_tick(k, wall), wall)
+    assert ctl.state[k].fan == 0.01
     ctl.set_defrost(True, wall + 60)
     d2 = ctl.decide(k, wall + 60, 19.0, 20.5, 3.0, 35.0, True)
     assert d2["fan"] == 0.0 and d2["fan_write"]
@@ -248,7 +253,7 @@ def test_cold_water_closes_valve_and_stops_fans():
     assert d["u"] == 1.0
 
 
-def test_fans_only_with_heat_and_ramp_5_percent_per_minute():
+def test_fans_only_with_heat_and_ramp_1_percent_steps():
     ctl = RoomController(cfgs())
     k = "climate.woonkamer"
     wall = 1_800_000_000.0
@@ -260,20 +265,25 @@ def test_fans_only_with_heat_and_ramp_5_percent_per_minute():
     # compressor draait, maar water bij de Jaga nog maar 20 °C (< kamer + 3 K): nog geen fans
     d = ctl.decide(k, wall + 60, 18.0, 20.0, 7.0, 30.0, True, ts_meas=28.0, heat_on=True, t_rad=20.0)
     assert d["fan"] == 0.0
-    # warm water bij de Jaga: geleidelijk aan, 5 % per minuut tot 50 %
+    # warm water bij de Jaga: geleidelijk aan, 1 % per 12 s (5 % per minuut) tot 30 %
+    d = ctl.decide(k, wall + 120, 18.0, 20.0, 7.0, 30.0, True, ts_meas=30.0, heat_on=True, t_rad=26.0)
+    assert d["fan_target"] == 0.30
     pcts = []
-    for i in range(12):
-        t = wall + 120 + i * 60
-        d = ctl.decide(k, t, 18.0, 20.0, 7.0, 30.0, True, ts_meas=30.0, heat_on=True, t_rad=26.0)
-        if d["fan_write"]:
-            ctl.wrote_fan(k, d["fan"], t)
+    for i in range(40):
+        t = wall + 120 + i * 12
+        f = ctl.fan_tick(k, t)
+        if f is not None:
+            ctl.wrote_fan(k, f, t)
         pcts.append(round(ctl.state[k].fan * 100))
-    assert pcts[:3] == [5, 10, 15] and pcts[-1] == 50
-    # compressor stopt, water nog warm: geleidelijk af
-    t0 = wall + 120 + 12 * 60
+    assert pcts[:5] == [1, 2, 3, 4, 5] and pcts[29] == 30 and pcts[-1] == 30
+    assert ctl.fan_tick(k, wall + 120 + 40 * 12 + 3) is None                 # niet sneller dan 12 s
+    # compressor stopt, water nog warm: doel 0, geleidelijk af
+    t0 = wall + 120 + 40 * 12
     d = ctl.decide(k, t0, 18.0, 20.0, 7.0, 30.0, True, ts_meas=27.0, heat_on=False, t_rad=25.0)
-    assert d["fan"] == 0.45
-    ctl.wrote_fan(k, d["fan"], t0)
+    assert d["fan_target"] == 0.0 and not d["fan_write"]
+    f = ctl.fan_tick(k, t0 + 12)
+    assert f == 0.29
+    ctl.wrote_fan(k, f, t0 + 12)
     # water bij de Jaga niet meer warmer dan de kamer: meteen uit
     d = ctl.decide(k, t0 + 60, 18.0, 20.0, 7.0, 30.0, True, ts_meas=17.0, heat_on=False, t_rad=17.5)
     assert d["fan"] == 0.0 and d["fan_write"]

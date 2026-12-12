@@ -343,7 +343,11 @@ async def main():
     fo, fc = int(h.states.d["number.f_open"].state), int(h.states.d["number.f_close"].state)
     assert fo + fc == 100 and fo < 100, (fo, fc, c.room_info["climate.b"])
     assert ("climate", "set_hvac_mode", {"entity_id": "climate.trv_f", "hvac_mode": "heat"}) in Hass.services.calls
-    assert h.states.d["fan.jaga"].state == "on" and h.states.d["fan.jaga"].attributes["percentage"] == 5, calls  # geleidelijk
+    assert c.rooms_ctl.state["climate.woonkamer"].fan_target == 0.30, c.room_info["climate.woonkamer"]
+    await c._on_fan_tick()                                                   # fanhelling: 1 % per 12 s
+    assert h.states.d["fan.jaga"].state == "on" and h.states.d["fan.jaga"].attributes["percentage"] == 1, calls
+    await c._on_fan_tick()                                                   # te snel na de vorige stap: wacht
+    assert h.states.d["fan.jaga"].attributes["percentage"] == 1
     assert ents[0].available and ents[0].native_current_temperature == 19.6 and ents[0].hvac_action == "heating"
     assert ents[0].extra_state_attributes["valve_open_percent"] == wo
     assert c._room("climate.woonkamer").valve == wo

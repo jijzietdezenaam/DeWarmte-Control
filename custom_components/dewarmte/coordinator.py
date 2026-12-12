@@ -108,6 +108,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         self._persons: list[str] = []
         self._unsub_pers = None
         self._unsub_away = None
+        self._unsub_fan = None
+        self._fan_ramp_ok: dict[str, bool] = {}
         self._ret: dict | None = None        # verwachte thuiskomst: {"t","lead","why","bron"}
         self._lead_cache: tuple[float, float, float] | None = None
         self.vacation_return: float | None = None   # epoch terugkomst; None = tot handmatig uit
@@ -188,6 +190,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         self._unsub_time = async_track_time_change(self.hass, self._on_hour, minute=0, second=15)
         self._unsub_week = async_track_time_change(self.hass, self._on_week, hour=19, minute=0, second=30)
         self._unsub_min = async_track_time_change(self.hass, self._on_minute, second=40)
+        self._unsub_fan = async_track_time_change(self.hass, self._on_fan_tick, second=[1, 13, 25, 37, 49])
         start_bg = getattr(self.hass, "async_create_background_task", None)
         if start_bg:
             start_bg(self.async_cleanup_old_discovery(), "dewarmte_mqtt_opruimen")
@@ -230,14 +233,14 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
 
     async def async_shutdown(self) -> None:
         for unsub in (self._unsub, self._unsub_time, self._unsub_week, self._unsub_occ, self._unsub_pers, self._unsub_min,
-                      self._unsub_away):
+                      self._unsub_away, self._unsub_fan):
             if unsub:
                 try:
                     unsub()
                 except ValueError:          # al afgemeld (afsluiten wordt soms twee keer aangeroepen)
                     pass
         self._unsub = self._unsub_time = self._unsub_week = self._unsub_occ = self._unsub_pers = self._unsub_min = None
-        self._unsub_away = None
+        self._unsub_away = self._unsub_fan = None
         await self._store.async_save(self._state())
         await self.v4._store.async_save(self.v4._export())
         await super().async_shutdown()
@@ -1318,6 +1321,24 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             if err:
                 rs.fan_t = 0.0
 
+    async def _on_fan_tick(self, _now=None) -> None:
+        """Fans geleidelijk: elke 12 s 1 % richting het doel van de kamerregeling (stil op- en afbouwen)."""
+        ctl = self.rooms_ctl
+        if not self.room_control:
+            return
+        now = time.time()
+        for key, good in list(self._fan_ramp_ok.items()):
+            cfg = ctl.rooms.get(key)
+            new = ctl.fan_tick(key, now) if good and cfg is not None else None
+            if new is None:
+                continue
+            ctl.wrote_fan(key, new, now)
+            pct = int(round(new * 100))
+            err = await self._svc("fan", "set_percentage", {"entity_id": cfg.fan, "percentage": pct}) if pct \
+                else await self._svc("fan", "turn_off", {"entity_id": cfg.fan})
+            if err:
+                ctl.state[key].fan_t = 0.0
+
     def _stale(self, entity_id: str | None, now: float) -> bool:
         """Kamersensor die al SENSOR_STALE_S niets heeft gemeld: niet meer gebruiken (terugval: TRV-sensor)."""
         st = self.hass.states.get(entity_id) if entity_id else None
@@ -1537,6 +1558,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
                 if write:
                     ctl.wrote_valve(key, dec["u"], now)
                 fan_write = bool(cfg.fan and fan_ok and dec["fan_write"])
+                if cfg.fan:
+                    self._fan_ramp_ok[key] = bool(fan_ok)
                 if fan_write:
                     ctl.wrote_fan(key, dec["fan"], now)
                 jobs.append((cfg, dec, write, old_pct, fan_write, target, trv))

@@ -210,6 +210,7 @@ class RoomState:
     u_t: float = 0.0                         # wall van laatste klepwrite
     u_want: float | None = None              # gewenste klep (voor dashboard)
     fan: float = 0.0                         # gecommandeerde fan 0..1
+    fan_target: float = 0.0                  # waar de fan-helling naartoe loopt
     fan_warm: bool = False                   # water bij de radiator warm genoeg om te blazen (hysterese)
     cold: bool = False                       # stromend water niet warmer dan de kamer: klep dicht (hysterese)
     fan_t: float = 0.0
@@ -240,10 +241,11 @@ class RoomSettings:
     min_open: float = 0.10         # kleiner dan dit: dicht (voorkomt druppelen en pendelen)
     write_step: float = 0.10       # pas schrijven bij ≥ 10 % verschil (spaart TRV-batterijen)
     write_min_s: float = 900.0     # klep max. 1x per 15 min wijzigen (behalve dicht/open bij te warm/te koud)
-    fan_min: float = 0.20
-    fan_max: float = 0.50
+    fan_min: float = 0.05
+    fan_max: float = 0.30
     fan_min_s: float = 300.0
-    fan_ramp: float = 0.05         # fans geleidelijk: max. 5 % per minuut op en af (hoorbaar)
+    fan_ramp: float = 0.05         # fans geleidelijk: 5 % per minuut op en af ...
+    fan_step: float = 0.01         # ... in stappen van 1 % (dus elke 12 s een stap)
     fan_water_k: float = 3.0       # fans pas aan als het water bij de radiator ≥ 3 K warmer is dan de kamer
     fan_water_off_k: float = 1.5   # ... en uit (afbouwen) onder 1,5 K
     cold_close_k: float = 1.0      # stromend water < kamer + 1 K (antivries, stilstand): klep dicht
@@ -445,20 +447,30 @@ class RoomController:
             lift = _clip((u - 0.3) / 0.6, 0.0, 1.0)
             if tr is not None and target is not None and target - tr >= 0.3:
                 lift = 1.0
-            want = round((s.fan_min + (s.fan_max - s.fan_min) * lift) * 20) / 20
-        # geleidelijk: max. fan_ramp per minuut op en af; alleen meteen uit als het water de kamer zou afkoelen
+            want = round((s.fan_min + (s.fan_max - s.fan_min) * lift) * 100) / 100
+        # geleidelijk: fan_tick() loopt elke 12 s 1 % naar het doel; alleen meteen uit als het water zou afkoelen
         cur = rs.fan
+        rs.fan_target = want
         if (water is not None and tr is not None and water <= tr) or self.defrost_active or rs.cold:
-            fan = 0.0                              # zou de kamer afkoelen: meteen uit
+            rs.fan_target = 0.0
+            fan, fan_write = 0.0, bool(cfg.fan) and cur > 0
         else:
-            dt_min = 1.0 if not rs.fan_t else _clip((wall - rs.fan_t) / 60, 0.0, 1.0)   # sinds laatste schrijfactie
-            step = s.fan_ramp * dt_min
-            fan = cur + _clip(want - cur, -step, step)
-            fan = round(fan * 100) / 100
-            if want == 0.0 and fan < s.fan_ramp / 2:
-                fan = 0.0
-        fan_write = bool(cfg.fan) and abs(fan - cur) >= 0.01 - 1e-9
-        return {"u": u, "write": write, "fan": fan, "fan_write": fan_write, "why": why}
+            fan, fan_write = cur, False
+        return {"u": u, "write": write, "fan": fan, "fan_write": fan_write, "fan_target": rs.fan_target, "why": why}
+
+    def fan_tick(self, key: str, wall: float) -> float | None:
+        """Volgende stap van de fan-helling (1 % per fan_step/fan_ramp minuut), of None als er niets te doen is."""
+        cfg, rs, s = self.rooms.get(key), self.state[key], self.s
+        if cfg is None or not cfg.fan:
+            return None
+        diff = rs.fan_target - rs.fan
+        if abs(diff) < 0.005:
+            return None
+        interval = s.fan_step / s.fan_ramp * 60
+        if rs.fan_t and wall - rs.fan_t < interval - 1.0:
+            return None
+        new = rs.fan + (s.fan_step if diff > 0 else -s.fan_step) if abs(diff) > s.fan_step else rs.fan_target
+        return round(max(0.0, new) * 100) / 100
 
     def wrote_valve(self, key: str, u: float, wall: float) -> None:
         rs = self.state[key]
