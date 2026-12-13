@@ -404,6 +404,25 @@ async def main():
     c._last_room = 0; await upd()
     assert c.room_info["climate.woonkamer"]["charge_target"] == c.room_info["climate.woonkamer"]["target"] + 0.5
     assert c.room_info["climate.b"]["charge_target"] <= max(20.0, c.room_info["climate.b"]["target"] or 0)
+    # koud water hield de klep dicht en de pomp staat stil: de kamer moet toch warmte vragen (geen impasse)
+    kw = "climate.woonkamer"; rsw = c.rooms_ctl.state[kw]
+    keep_t = h.states.d["sensor.t_w"].state; keep_lu = h.states.d["sensor.t_w"].last_updated
+    h.states.d["sensor.t_w"].state = "20.0"; h.states.d["sensor.t_w"].last_updated = datetime.now(timezone.utc)
+    rsw.tr_f, rsw.rate = 20.0, 0.0; rsw.hist.clear(); rsw.window_until = 0.0
+    rsw.cold, rsw.cold_ts = True, 13.0
+    keep_step = c._room_step
+    async def cold_step(v): return await keep_step({**(v or {}), "circulation_ao": False})
+    c._room_step = cold_step                                              # warmtepomp uit, geen doorstroming
+    rsw.window_until = 0.0
+    c._last_room = 0; await upd()
+    c._room_step = keep_step
+    assert rsw.cold, "koud-vlag onverwacht gewist"
+    if True:
+        assert c._room_inputs[kw].valve >= c.engine.s.room_valve_on, (c._room_inputs[kw], rsw.u_demand, rsw.reason, rsw.window_until, time.time())
+        assert (rsw.u or 0) == 0.0, rsw.u
+    rsw.cold = False
+    h.states.d["sensor.t_w"].state = keep_t; h.states.d["sensor.t_w"].last_updated = keep_lu
+    c._last_room = 0; await upd()
     # koud buiten (1,5 °C): ander dag/nachtdoel volgens koud=…@2
     import dataclasses
     cold_cfg = dataclasses.replace(c.room_cfgs[0], cold_day=19.5, cold_night=18.5, cold_below=2.0)

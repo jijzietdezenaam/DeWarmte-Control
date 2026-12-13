@@ -310,3 +310,23 @@ def test_valves_stay_closed_while_antifreeze_pump_pauses():
     # warmtepomp start, water warm: weer open
     d = ctl.decide(k, wall + 600, 18.0, 20.0, 3.0, 28.0, True, ts_meas=27.0, heat_on=True)
     assert d["u"] == 1.0
+
+
+def test_cold_valve_still_reports_heat_demand():
+    """Koud water houdt de klep dicht, maar de kamer moet wel warmte blijven vragen (anders start de pomp nooit)."""
+    ctl = RoomController(cfgs())
+    k = "climate.woonkamer"
+    wall = 1_800_000_000.0
+    rs = ctl.state[k]
+    rs.u, rs.trv_ok = 1.0, True
+    d = ctl.decide(k, wall, 17.5, 19.0, 8.0, 27.0, True, ts_meas=18.0, heat_on=False)
+    assert d["u"] == 0.0 and rs.cold and "vraag" in d["why"]
+    assert rs.u_demand is not None and rs.u_demand >= 0.5
+    ctl.wrote_valve(k, 0.0, wall)
+    # warmtepomp uit, geen doorstroming: klep dicht, vraag blijft
+    integ = rs.integ
+    d = ctl.decide(k, wall + 1800, 17.4, 19.0, 8.0, 27.0, False, ts_meas=None, heat_on=False)
+    assert d["u"] == 0.0 and rs.u_demand >= 0.5 and rs.integ <= integ + 1e-9
+    # kamer warm genoeg: geen vraag meer
+    d = ctl.decide(k, wall + 3600, 19.6, 19.0, 8.0, 27.0, False, ts_meas=None, heat_on=False)
+    assert rs.u_demand == 0.0

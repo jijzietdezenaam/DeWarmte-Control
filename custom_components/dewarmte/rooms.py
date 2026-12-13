@@ -209,6 +209,7 @@ class RoomState:
     u: float | None = None                   # gecommandeerde klep 0..1 (laatst geschreven)
     u_t: float = 0.0                         # wall van laatste klepwrite
     u_want: float | None = None              # gewenste klep (voor dashboard)
+    u_demand: float | None = None            # klep die de kamer zou willen (ook als koud water hem dichthoudt)
     fan: float = 0.0                         # gecommandeerde fan 0..1
     fan_target: float = 0.0                  # waar de fan-helling naartoe loopt
     fan_warm: bool = False                   # water bij de radiator warm genoeg om te blazen (hysterese)
@@ -393,9 +394,6 @@ class RoomController:
             u, why = (rs.u if rs.u is not None else 0.5), "geen kamerdoel"
         elif wall < rs.window_until:
             u, why, force = 0.0, "raam open (snelle temperatuurdaling): klep dicht", True
-        elif rs.cold and tr >= s.frost:
-            # dicht houden tot er weer warm water komt (ook als de antivriespomp tussendoor even stilstaat)
-            u, why, force = 0.0, f"water {rs.cold_ts:.0f} °C niet warmer dan de kamer: klep dicht", True
         elif tr >= target + s.overheat_k:
             u, why, force = 0.0, f"{tr - target:.1f} K te warm: klep dicht", True
             rs.integ = min(rs.integ, 0.0)
@@ -412,7 +410,7 @@ class RoomController:
             u = base + rs.integ
             full = target - tr >= s.full_open_k
             # anti-windup: alleen integreren als de klep echt geregeld wordt (niet bij vol open/dicht)
-            if 0.0 < u < 1.0 and flowing and not full and not hold:
+            if 0.0 < u < 1.0 and flowing and not full and not hold and not rs.cold:
                 rs.integ = _clip(rs.integ + s.ki * err_p * dt_h, -s.i_max, s.i_max)
             if s.i_leak_h > 0:
                 rs.integ *= math.exp(-dt_h / s.i_leak_h)
@@ -424,6 +422,13 @@ class RoomController:
             if u < s.min_open:
                 u = 0.0
         u = round(u * 20) / 20                                          # stappen van 5 %
+        # warmtevraag van de kamer: wat hij zou willen, ook als koud water de klep nu dichthoudt. Anders houden
+        # dichte kleppen (geen vraag) en een stilstaande warmtepomp (geen warm water) elkaar eeuwig vast.
+        rs.u_demand = u
+        if rs.cold and tr is not None and tr >= s.frost and self.mode.get(key) != "off" and u > 0:
+            # dicht houden tot er weer warm water komt (ook als de antivriespomp tussendoor even stilstaat)
+            u, force = 0.0, True
+            why = f"water {rs.cold_ts:.0f} °C niet warmer dan de kamer: klep dicht (vraag {rs.u_demand:.0%})"
         rs.u_want, rs.reason = u, why
         if hold and not force and rs.u is not None:
             u, why = rs.u, "ontdooien: klep ongewijzigd (tijdelijke dip)"

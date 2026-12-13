@@ -1580,8 +1580,12 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
                           "geleerd": round(m.confidence * 100), "metingen": m.n_all,
                           "voorspelfout_k_per_uur": None if m.err is None else round(m.err, 2)}}
             if active:
+                # warmtevraag: bij koud water telt de klep die de kamer zou willen (de echte klep staat dan dicht)
+                valve_dem = valve_now
+                if rs.cold and rs.u_demand is not None:
+                    valve_dem = max(valve_now or 0, round(rs.u_demand * 100))
                 self._room_inputs[key] = Room(key, tr is not None, ctl.mode.get(key, "heat"), tr, target,
-                                              valve_now, trv_sensor=key in self.trv_rooms)
+                                              valve_dem, trv_sensor=key in self.trv_rooms)
         if jobs and (self._room_task is None or self._room_task.done()):
             # TRV's/fans op de achtergrond aansturen: een Zigbee-TRV die niet antwoordt mag de
             # warmtepompregeling niet ophouden (ZHA wacht soms tientallen seconden per poging).
