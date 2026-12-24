@@ -147,9 +147,13 @@ def bit(value: float | None, n: int) -> bool | None:
     return None if value is None else bool((int(value) >> n) & 1)
 
 
-def run_state_text(rs1: float | None) -> str:
+def run_state_text(rs1: float | None, running: bool | None = None) -> str:
     if rs1 is None:
         return "onbekend"
+    # Bit 12 heet in de fabrikanttabel 'Constant temperature shutdown', maar deze SunRain zet hem juist terwijl de
+    # compressor draait. De compressorfrequentie beslist daarom; ontdooien en storing gaan voor.
+    if running and not bit(rs1, 8) and not bit(rs1, 13):
+        return "Draait"
     checks = [(8, "Ontdooien"), (13, "Storingsstop"), (12, "Constante-temperatuurstop"),
               (14, "Draait"), (15, "Wacht op start"), (1, "Antivries 1"), (2, "Antivries 2")]
     for n, text in checks:

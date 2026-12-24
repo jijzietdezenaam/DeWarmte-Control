@@ -91,6 +91,7 @@
           "return_entity": "Verwachte terugkomst (input_datetime, optioneel)",
           "price_service": "Prijsvoorspelling-dienst (bijv. tibber.get_prices)",
           "warm_periods": "Warme periodes per kamer, één regel per kamer: climate.badkamer | 21 | ma-vr 05:30-07:30, 20:00-22:30 | za-zo 08:00-10:00, 20:00-22:30",
+          "dhw_ride": "Tapwater meeliften op een stookbeurt (1 = aan, 0 = uit)",
           "legionella_auto_days": "Automatische desinfectie na zoveel dagen zonder ≥ 60 °C (0 = uit)",
           "dhw_usage_temp": "Tapwater boven minimaal op geleerde tapmomenten (°C, 0 = uit)",
           "cold_alert_exclude": "Kamers zonder melding 'blijft te koud' (bijv. toilet)",

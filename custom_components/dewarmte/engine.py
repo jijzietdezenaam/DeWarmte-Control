@@ -98,6 +98,12 @@ class Settings:
     dhw_source_min: float = 18.0
     dhw_source_supply: float = 30.0
     dhw_power_on_w: float = 100.0
+    dhw_ride: float = 1.0                  # 1 = tapwater alleen boven minimum opwarmen tijdens een stookbeurt (stookseizoen)
+    dhw_ride_min: float = 10.0             # zo lang moet de compressor al draaien (kring is dan warm)
+    dhw_ride_lift: float = 5.0             # buiten de gunstige uren: zoveel boven minimum, als de boiler toch bijna moet
+    dhw_ride_rank: float = 0.75            # ... maar niet in het duurste kwart van het etmaal
+    dhw_ride_start_min: float = 30.0       # start Pomp T niet binnen deze tijd: setpoint terug
+    dhw_hold_max_min: float = 120.0        # buitenunit zo lang laten doordraaien als bron voor een lopende tapwaterbeurt
     dhw_pause_wait_min: float = 20.0       # tapwater niet ophogen zolang de warmtepomp in zijn herstartpauze staat
     legionella_temp: float = 60.0
     legionella_warn_days: float = 14.0
@@ -151,6 +157,8 @@ class Inputs:
     on_773: float | None = None
     power_775: float | None = None
     dhw_top: float | None = None
+    dhw_bottom: float | None = None
+    pt_restart_diff: float | None = None    # Pomp T start als de boiler onder zoveel K onder het setpoint zit
     dhw_set: float | None = None
     t_source_in: float | None = None
     pomp_t_power_w: float | None = None
@@ -212,6 +220,9 @@ class Engine:
         self._dhw_changed: float | None = None
         self._comp_stop: float | None = None      # compressor laatst gestopt (voor de tapwater-wachttijd)
         self._f_prev: float | None = None
+        self._ride: dict | None = None            # tapwaterbeurt die meelift op een stookbeurt
+        self._hold_since: float | None = None     # buitenunit draait alleen nog door als bron voor Pomp T
+        self._ran_edge = False                    # compressor heeft gedraaid sinds de unit is aangezet
 
     def export_state(self) -> dict:
         return {"v": 5, "offset": self.offset, "trim": self.trim, "last_hot": self.last_hot,
@@ -290,9 +301,17 @@ class Engine:
             want = False                               # dure stroom: niet stoken
         self._trim_update(valves, worst, now, want and self.season and not steer)
         self._learn(now, want and self.season and not steer)
+        self._track_run(inp, now)                      # eerst looptijd bijwerken, dan beslissen
+        # Pomp T is bezig en de kamers zijn klaar: laat de buitenunit doordraaien als bron. Anders stopt hij, koelt
+        # Pomp T de kring af en moet de unit even later apart weer aan.
+        source_hold = self._source_hold(inp, want, block, now)
         boost = ff + self.trim
         target: float | None = None
-        if want and steer:
+        if source_hold:
+            want = True
+            target = s.dhw_source_supply if inp.set_769 is None else min(inp.set_769, s.dhw_source_supply)
+            target = round(min(max(target, s.min_supply), s.max_supply), 1)
+        elif want and steer:
             target = inp.plan_supply if inp.plan_supply is not None and inp.plan_on else base + self.offset
             if source_support:
                 target = max(target, s.dhw_source_supply)
@@ -307,16 +326,14 @@ class Engine:
         elif self.season and inp.on_773:
             # geen vraag maar de unit draait nog uit (minimale looptijd/herstart): niet op een oud, hoog setpoint
             target = round(min(max(base + self.offset, s.min_supply), s.max_supply), 1)
+        keep = None if block and not block_cold else self._run_keep(inp, now)
+        run_keep = target is not None and keep is not None and keep > target
+        if run_keep:
+            target = keep
 
         # aan/uit met vertragingen
         if self._t0 is None:
             self._t0 = now
-        if inp.f_comp is not None:                     # eerst looptijd bijwerken, dan beslissen
-            if inp.f_comp > 0:
-                if self._run_since is None:
-                    self._run_since = now
-            elif not inp.defrost:
-                self._run_since = None
         if want:
             self._no_want_since = None
             desired_on: bool | None = True
@@ -336,6 +353,7 @@ class Engine:
             cur_on = bool(inp.on_773)
             if self._last_on is None or cur_on != self._last_on:
                 self._unit_edge = None if self._last_on is None else now
+                self._ran_edge = cur_on and inp.f_comp is not None and inp.f_comp > 0
                 self._last_on = cur_on
 
         # vermogensmodus
@@ -373,6 +391,7 @@ class Engine:
             "room_deficits": {k: round(v, 2) for k, v in eff.items()},
             "supply_target": target, "shortfall": None if shortfall is None else round(shortfall, 1),
             "unit_on_desired": desired_on, "source_support": source_support, "base_load": base_load,
+            "source_hold": source_hold, "run_keep": run_keep,
             "v4_steer": steer,
             "power_mode_desired": mode, "power_mode_name": MODE_NAMES[mode], "power_mode_reason": mode_reason,
             "dhw_setpoint_advice": dhw["target"], "dhw_reason": dhw["reason"], "dhw_recovery": dhw["recovery"],
@@ -382,6 +401,81 @@ class Engine:
         }
 
     # ------------------------------------------------------------------ onderdelen
+    @property
+    def running(self) -> bool:
+        """Compressor draait nu (ontdooien telt mee)."""
+        return self._run_since is not None
+
+    def _track_run(self, inp: Inputs, now: float) -> None:
+        if inp.f_comp is None:
+            return
+        if inp.f_comp > 0:
+            self._ran_edge = True
+            if self._run_since is None:
+                self._run_since = now
+        elif not inp.defrost:
+            self._run_since = None
+
+    def _run_keep(self, inp: Inputs, now: float) -> float | None:
+        """Laagste aanvoersetpoint waarbij de compressor zijn minimale looptijd volmaakt (None = geen ondergrens).
+
+        De unit slaat zelf af zodra het setpoint onder de watertemperatuur zakt. Een verlaging vlak na de start gaf
+        zo stookbeurten van een kwartier in plaats van min_on_min."""
+        s = self.s
+        if (not inp.on_773 or not inp.f_comp or inp.f_comp <= 0 or inp.defrost or self._run_since is None
+                or now - self._run_since >= s.min_on_min * 60 or inp.set_769 is None or inp.t_supply is None):
+            return None
+        return float(min(inp.set_769, math.ceil(inp.t_supply) + 1, s.max_supply))
+
+    def _pt_on(self, inp: Inputs) -> bool:
+        return inp.pomp_t_power_w is not None and inp.pomp_t_power_w >= self.s.dhw_power_on_w
+
+    def _source_hold(self, inp: Inputs, want: bool, block: bool, now: float) -> bool:
+        # stopt de compressor tijdens het doordraaien even zelf, dan blijft de unit aan: hij hervat vanzelf
+        ok = (bool(self.s.dhw_ride) and not want and not block and self.season and bool(inp.on_773)
+              and (self._run_since is not None or self._hold_since is not None) and self._pt_on(inp))
+        if not ok:
+            self._hold_since = None
+            return False
+        if self._hold_since is None:
+            self._hold_since = now
+        return now - self._hold_since < self.s.dhw_hold_max_min * 60
+
+    def _ride_along(self, inp: Inputs, want: float, reason: str, now: float) -> tuple[float, str]:
+        """Tapwater alleen boven het minimum opwarmen terwijl de buitenunit toch al draait.
+
+        Pomp T haalt zijn warmte uit de cv-kring. Staat de buitenunit stil, dan koelt Pomp T die kring af en moet de
+        unit er apart voor aan. Daarom blijft het setpoint op het minimum tot er een stookbeurt loopt en de boiler
+        ver genoeg is afgekoeld om meteen te starten. Zakt hij eerder tot onder het minimum, dan start Pomp T
+        gewoon zelf: er is dus altijd warm water."""
+        s, on = self.s, self._pt_on(inp)
+        running = inp.f_comp is not None and inp.f_comp > 0
+        r = self._ride
+        if r is None and on and inp.dhw_set is not None and s.dhw_floor < inp.dhw_set <= s.dhw_max:
+            r = self._ride = {"temp": float(inp.dhw_set), "t": now, "seen": True, "idle": None}   # al bezig (herstart)
+        if r is not None:
+            if on:
+                r["seen"], r["idle"] = True, None
+            elif r["seen"] and r["idle"] is None:
+                r["idle"] = now
+            done = (now - r["idle"] >= 120) if r["idle"] is not None else (
+                not r["seen"] and (now - r["t"] >= s.dhw_ride_start_min * 60 or not running))
+            if not done:
+                return r["temp"], "lift mee met een stookbeurt"
+            self._ride = None
+        lift = want if want > s.dhw_floor else min(s.dhw_max, s.dhw_floor + s.dhw_ride_lift)
+        start = lift - (inp.pt_restart_diff if (inp.pt_restart_diff or 0) >= 2 else 5.0)   # hieronder start Pomp T
+        if want > s.dhw_floor:
+            due = on or inp.dhw_bottom <= start - 1       # draait Pomp T al, dan mag hij meteen door tot het hogere doel
+        else:
+            due = inp.dhw_bottom <= start - 2 and (inp.price_rank is None or inp.price_rank <= s.dhw_ride_rank)
+        ready = (running and not inp.defrost and self._run_since is not None
+                 and now - self._run_since >= s.dhw_ride_min * 60)
+        if ready and due and lift > s.dhw_floor:
+            self._ride = {"temp": lift, "t": now, "seen": on, "idle": None}
+            return lift, "lift mee met een stookbeurt"
+        return s.dhw_floor, f"{reason}; wacht op een stookbeurt" if want > s.dhw_floor else reason
+
     def _update_demand(self, calling: bool, holding: bool, now: float) -> None:
         s = self.s
         if not self.demand:
@@ -580,6 +674,11 @@ class Engine:
             want, reason, urgent = s.vacation_dhw, "vakantiemodus", False
         elif inp.dhw_need is not None and inp.dhw_need > want:
             want, reason, urgent = inp.dhw_need, inp.dhw_need_reason or "tapmoment", True
+        if (s.dhw_ride and self.season and not urgent and not inp.vacation and inp.dhw_bottom is not None
+                and not (inp.disinfection or 0) > 0):
+            want, reason = self._ride_along(inp, want, reason, now)
+        else:
+            self._ride = None
         old = self._dhw_target
         # warmtepomp net gestopt terwijl er warmtevraag is (herstartpauze): Pomp T niet nú laten starten, want die
         # koelt de cv-kring af zonder dat er iets bijkomt. Ophogen wacht tot de compressor weer draait (max 20 min).
@@ -615,7 +714,10 @@ class Engine:
             edge_age = None if self._unit_edge is None else now - self._unit_edge
             if desired_on and edge_age is not None and edge_age < s.min_off_min * 60:
                 blocks.append("minimale stilstandstijd")
-            elif not desired_on and edge_age is not None and edge_age < s.min_on_min * 60:
+            elif (not desired_on and edge_age is not None and edge_age < s.min_on_min * 60
+                  and not (self._ran_edge and inp.f_comp is not None and inp.f_comp <= 0 and not inp.defrost)):
+                # is de compressor na zijn beurt zelf al gestopt, dan mag de unit uit: aan laten staan gaf alleen
+                # een extra start zodra het water was afgekoeld
                 blocks.append("minimale looptijd")
             else:
                 add(1, 773, "aan/uit", int(desired_on), inp.on_773, "aan" if desired_on else "uit")

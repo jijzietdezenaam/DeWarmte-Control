@@ -348,6 +348,10 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
                     "warmtevraag" if d.get("heat_demand") else "basislast")
             return "V4-plan: dit uur niet stoken" if d.get("v4_steer") else "geen warmtevraag"
         if p["register"] == 769:
+            if d.get("run_keep"):
+                return f"minimale looptijd volmaken: {d.get('supply_target')} °C"
+            if d.get("source_hold"):
+                return "bron voor Pomp T: tapwaterbeurt afmaken"
             if d.get("v4_steer") and not d.get("source_support"):
                 return f"V4-plan: aanvoer {d.get('supply_target')} °C dit uur"
             src = ("warmtevraag" if d.get("heat_demand") else "basislast" if d.get("base_load")
@@ -482,6 +486,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
         lim = self._block_limit(time.time())
         if price is not None and lim is not None and price >= lim:
             return                                       # niet bij dure stroom
+        if self.settings.dhw_ride and self.engine.season and days < limit + 1 and not self.engine.running:
+            return                                       # wacht op een stookbeurt, uiterlijk een dag later toch
         rank = self.planner.rank_now(time.time())
         if (rank is not None and rank <= 0.1) or days >= limit + 1 or (rank is None and days >= limit):
             self._auto_dis_t = time.time()
@@ -862,7 +868,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             f_comp=v.get("f_comp"), t_supply=v.get("t_supply"), t_return=v.get("t_return"),
             fault=v.get("fault_active"), defrost=v.get("defrost"),
             set_769=v.get("set_heating"), on_773=v.get("on_off"), power_775=v.get("power_mode"),
-            dhw_top=v.get("dhw_top"), dhw_set=v.get("pt_set"), t_source_in=v.get("t_source_in"),
+            dhw_top=v.get("dhw_top"), dhw_bottom=v.get("dhw_bottom"), pt_restart_diff=v.get("pt_restart_diff"),
+            dhw_set=v.get("pt_set"), t_source_in=v.get("t_source_in"),
             pomp_t_power_w=v.get("pt_pm_w"), disinfection=v.get("disinfection"),
             price=price, price_level=level, critical_ok=bool(status.get(1, {}).get("ok")),
             price_rank=self._dhw_rank(v) if self.plan_enabled else None,
@@ -1642,7 +1649,8 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             _LOGGER.debug("Pomp T COP bijhouden mislukt: %s", err)
         try:
             self.gd.feed(time.time(), self._outdoor(values), _f(values.get("ao_pm_energy")),
-                         _f(values.get("ao_hm_energy")), bool((self._last_decision or {}).get("source_support")),
+                         _f(values.get("ao_hm_energy")), bool((self._last_decision or {}).get("source_support")
+                                                               or (self._last_decision or {}).get("source_hold")),
                          _f(values.get("pt_pm_energy")), self.planner.price_now(time.time()))
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug("Graaddagen bijhouden mislukt: %s", err)
@@ -1677,7 +1685,7 @@ class DeWarmteCoordinator(DataUpdateCoordinator[dict]):
             row[key] = v.get(key)
         for key in ("outdoor_used", "heat_demand", "demand_level", "worst_deficit", "base_curve", "room_boost",
                     "feedforward", "trim", "trim_reason",
-                    "offset", "supply_target", "shortfall", "unit_on_desired", "source_support",
+                    "offset", "supply_target", "shortfall", "unit_on_desired", "source_support", "source_hold", "run_keep",
                     "power_mode_desired", "dhw_setpoint_advice", "legionella_days", "summary", "blocks"):
             row[key] = d.get(key)
         row["bus_ok"] = all(x["ok"] for x in s.values())

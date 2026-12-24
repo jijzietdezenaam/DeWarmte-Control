@@ -64,7 +64,7 @@ def test_decode_sunrain_and_signed():
     assert v["t_supply"] == 23 and v["t_return"] == 22 and v["t_ambient"] == 9
     assert v["t_user_return"] is None                      # 65486 = -50 = geen sensor
     assert v["fault_active"] is False                      # 65535 = geen storing
-    assert v["compressor_running"] is True and regs.run_state_text(v["run_state_1"]) == "Constante-temperatuurstop"
+    assert v["compressor_running"] is True and regs.run_state_text(v["run_state_1"], v["compressor_running"]) == "Draait"
 
 def test_decode_negative_outdoor():
     v = regs.decode_all({(1, 74): (65526, 0.0)}, 0.0)       # -10 °C
@@ -656,6 +656,115 @@ def test_freeze_ends_when_room_keeps_cooling_after_target_change():
         t += 30 * 60 + 60
         cur -= 0.1
     assert d["trim"] > 0 and "doelwijziging" not in d["trim_reason"], d["trim_reason"]
+
+
+# ---- V4 beta17: tapwater lift mee, minimale looptijd volmaken, uit na eigen stop
+WARM = lambda: rooms(0, 21.0, 20.5)
+RIDE = dict(keep_on_below=-10, curve_start=34, dhw_max=50)
+
+def test_run_keeps_setpoint_until_min_runtime_after_source_support():
+    """14-12 23:44: bronondersteuning klaar na 14 min -> setpoint 30→25 → unit sloeg af. Nu: 30 min volmaken."""
+    e = eng.Engine(eng.Settings(**RIDE))
+    kw = dict(outdoor=10.0, rooms=WARM(), on_773=1, set_769=30)
+    run(e, 0, 1200, f_comp=0, **{**kw, "on_773": 0, "t_supply": 18})
+    d = run(e, 1200, 1200 + 12 * 60, f_comp=40, t_supply=27, pomp_t_power_w=350, t_source_in=16, **kw)
+    assert d["source_support"] and d["supply_target"] == 30.0
+    d = run(e, 1200 + 12 * 60, 1200 + 29 * 60, f_comp=30, t_supply=29, pomp_t_power_w=3, t_source_in=27, **kw)
+    assert d["run_keep"] and d["supply_target"] == 30.0 and d["unit_on_desired"] is None
+    assert not d["planned_writes"] or all(p["register"] not in (769, 773) for p in d["planned_writes"])
+    d = run(e, 1200 + 30 * 60, 1200 + 32 * 60, f_comp=30, t_supply=29, pomp_t_power_w=3, t_source_in=27, **kw)
+    assert d["run_keep"] is False and d["unit_on_desired"] is False
+
+def test_run_keep_ignores_old_high_setpoint_and_expensive_power():
+    e = eng.Engine(eng.Settings(**RIDE))
+    d = run(e, 0, 300, outdoor=10.0, rooms=WARM(), on_773=1, set_769=38, f_comp=40, t_supply=22)
+    assert d["supply_target"] == 29.0 and d["run_keep"] is False       # nooit terug naar het oude setpoint van 38
+    d = e.update(inp(400, outdoor=10.0, rooms=WARM(), on_773=1, set_769=38, f_comp=40, t_supply=33))
+    assert d["supply_target"] == 34.0                                        # net genoeg om door te draaien
+    d = e.update(inp(430, outdoor=10.0, rooms=WARM(), on_773=1, set_769=38, f_comp=40, t_supply=33, price=0.80))
+    assert d["run_keep"] is False and d["supply_target"] == 29.0             # dure stroom: niet volmaken
+    d = e.update(inp(460, outdoor=10.0, rooms=WARM(), on_773=1, set_769=30, f_comp=40, t_supply=29, defrost=True))
+    assert d["run_keep"] is False
+
+def test_unit_off_when_compressor_already_stopped_itself():
+    e = eng.Engine(eng.Settings(**RIDE))
+    kw = dict(outdoor=10.0, rooms=WARM(), set_769=29)
+    run(e, 0, 1200, on_773=0, f_comp=0, **kw)
+    d = e.update(inp(1200, on_773=1, f_comp=0, **kw))                         # net aan, compressor nog niet gestart
+    assert "minimale looptijd" in d["blocks"]
+    run(e, 1230, 1230 + 14 * 60, on_773=1, f_comp=30, **kw)
+    d = e.update(inp(1230 + 14 * 60, on_773=1, f_comp=0, **kw))               # zelf gestopt na 14 min, geen vraag
+    assert any(p["register"] == 773 and p["value"] == 0 for p in d["planned_writes"]), d["blocks"]
+    e = eng.Engine(eng.Settings(**RIDE))                                      # ontdooien is geen stop
+    run(e, 0, 1200, on_773=0, f_comp=0, **kw); run(e, 1200, 2000, on_773=1, f_comp=30, **kw)
+    d = e.update(inp(2010, on_773=1, f_comp=0, defrost=True, **kw))
+    assert not any(p["register"] == 773 for p in d["planned_writes"])
+
+def test_source_hold_finishes_dhw_and_is_limited():
+    e = eng.Engine(eng.Settings(**RIDE))
+    kw = dict(outdoor=10.0, on_773=1, f_comp=30, t_supply=29, t_source_in=26)
+    run(e, 0, 3600, rooms=rooms(80, 19.5, 20.5), set_769=33, **kw)
+    d = run(e, 3600, 3600 + 1800, rooms=WARM(), set_769=33, pomp_t_power_w=350, **kw)
+    assert d["heat_demand"] is False and d["source_hold"] and d["unit_on_desired"] is True and d["supply_target"] == 30.0
+    d2 = e.update(inp(3600 + 1830, rooms=WARM(), set_769=30, pomp_t_power_w=3, **kw))
+    assert d2["source_hold"] is False and d2["unit_on_desired"] is False      # Pomp T klaar: meteen uit
+    e.update(inp(6000, rooms=WARM(), set_769=30, pomp_t_power_w=350, **kw))
+    d = e.update(inp(6030, rooms=WARM(), set_769=30, pomp_t_power_w=350, **{**kw, "f_comp": 0}))
+    assert d["source_hold"] and d["unit_on_desired"] is True                    # unit pauzeert zelf even: aan laten
+    d = run(e, 6060, 6000 + 121 * 60, rooms=WARM(), set_769=30, pomp_t_power_w=350, **kw)
+    assert d["source_hold"] is False                                          # nooit langer dan 2 uur
+    e = eng.Engine(eng.Settings(**RIDE)); run(e, 0, 2400, rooms=WARM(), set_769=30, pomp_t_power_w=350, **kw)
+    assert e.update(inp(2430, rooms=WARM(), set_769=30, pomp_t_power_w=350, price=0.80, **kw))["source_hold"] is False
+
+def test_dhw_rides_along_with_heating_run():
+    e = eng.Engine(eng.Settings(**RIDE))
+    kw = dict(outdoor=8.0, pt_restart_diff=5.0, price=0.25)
+    idle = dict(rooms=WARM(), f_comp=0, on_773=0)
+    d = run(e, 0, 3600, price_rank=0.05, dhw_bottom=44, **idle, **kw)         # gunstig, maar unit staat stil
+    assert d["dhw_setpoint_advice"] == 45.0 and "wacht op een stookbeurt" in d["dhw_reason"]
+    heat = dict(rooms=rooms(80, 19.5, 20.5), f_comp=35, on_773=1, t_supply=28)
+    d = run(e, 3600, 3600 + 9 * 60, price_rank=0.05, dhw_bottom=44, **heat, **kw)
+    assert d["dhw_setpoint_advice"] == 45.0                                   # kring nog niet warm
+    d = run(e, 3600 + 9 * 60, 3600 + 12 * 60, price_rank=0.05, dhw_bottom=44, **heat, **kw)
+    assert d["dhw_setpoint_advice"] == 50.0 and any(p["register"] == 6 and p["value"] == 50 for p in d["planned_writes"])
+    t = 3600 + 12 * 60                                                        # laden, ook als het uur minder gunstig wordt
+    d = run(e, t, t + 2400, price_rank=0.9, dhw_bottom=47, dhw_set=50, pomp_t_power_w=350, **heat, **kw)
+    assert d["dhw_setpoint_advice"] == 50.0
+    d = run(e, t + 2400, t + 2700, price_rank=0.05, dhw_bottom=49, dhw_set=50, pomp_t_power_w=3, **heat, **kw)
+    assert d["dhw_setpoint_advice"] == 45.0                                   # klaar: terug, zodat hij niet los start
+
+def test_dhw_ride_only_when_needed_and_fallbacks():
+    heat = dict(outdoor=8.0, rooms=rooms(80, 19.5, 20.5), f_comp=35, on_773=1, t_supply=28, pt_restart_diff=5.0)
+    def adv(settings=None, **kw):
+        return run(eng.Engine(eng.Settings(**{**RIDE, **(settings or {})})), 0, 1800, **{**heat, **kw})["dhw_setpoint_advice"]
+    assert adv(price_rank=0.05, dhw_bottom=47) == 45.0                        # nog warm: zou toch niet starten
+    assert adv(price_rank=0.5, dhw_bottom=44) == 45.0                         # gewoon uur en nog niet bijna nodig
+    assert adv(price_rank=0.5, dhw_bottom=42) == 50.0                         # straks toch nodig: nu meeliften
+    assert adv(price_rank=0.9, dhw_bottom=42) == 45.0                         # niet in het duurste kwart
+    assert adv(price_rank=0.5, dhw_bottom=42, price=0.80) == 45.0             # niet boven de prijsgrens
+    assert adv(price_rank=0.05, dhw_bottom=None) == 50.0                      # geen meting onderin: oude gedrag
+    assert adv({"dhw_ride": 0}, price_rank=0.05, dhw_bottom=47) == 50.0       # schakelaar uit: oude gedrag
+    assert adv(price_rank=0.5, dhw_bottom=42, vacation=True) == 45.0
+    assert adv(price=-0.05, dhw_bottom=47, f_comp=0) == 70.0                  # negatieve prijs: niet wachten
+    assert adv(price_rank=0.5, dhw_bottom=47, dhw_need=50.0) == 50.0          # geleerd tapmoment gaat voor
+    assert adv(outdoor=20.0, price_rank=0.05, dhw_bottom=47, f_comp=0, on_773=0) == 50.0   # zomer: geen stookbeurten
+
+def test_dhw_ride_gives_up_and_survives_restart():
+    e = eng.Engine(eng.Settings(**RIDE))
+    kw = dict(outdoor=8.0, rooms=rooms(80, 19.5, 20.5), on_773=1, t_supply=28, pt_restart_diff=5.0, price_rank=0.05)
+    assert run(e, 0, 720, f_comp=35, dhw_bottom=44, **kw)["dhw_setpoint_advice"] == 50.0
+    d = e.update(inp(750, f_comp=0, dhw_bottom=44, **kw))                     # stookbeurt voorbij voor Pomp T startte
+    assert d["dhw_setpoint_advice"] == 45.0
+    e = eng.Engine(eng.Settings(**RIDE))                                      # HA herstart midden in een beurt
+    d = e.update(inp(0, f_comp=35, dhw_bottom=46, dhw_set=50, pomp_t_power_w=350, **kw))
+    assert d["dhw_setpoint_advice"] == 50.0
+
+def test_run_state_label_follows_compressor():
+    b12, b8, b13 = 1 << 12, 1 << 8, 1 << 13
+    assert regs.run_state_text(b12, True) == "Draait" and regs.run_state_text(0, True) == "Draait"
+    assert regs.run_state_text(b12, False) == "Constante-temperatuurstop"
+    assert regs.run_state_text(b12 | b8, True) == "Ontdooien" and regs.run_state_text(b12 | b13, True) == "Storingsstop"
+    assert regs.run_state_text(0, False) == "Uit/standby" and regs.run_state_text(None, True) == "onbekend"
 
 
 def test_dhw_waits_while_heat_pump_in_restart_pause():

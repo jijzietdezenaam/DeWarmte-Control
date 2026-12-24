@@ -37,6 +37,7 @@ SETTING_FIELDS = {
     "valve_low": (20, 90, 5, "Aanvoer omlaag als de meest open klep gemiddeld onder (%) staat", "Lower supply when most-open valve averages below (%)"),
     "ff_k": (0, 2, 0.1, "Aanvoer mee bij preset-stap (K per K kamerdoel)", "Supply follow on preset step (K per K room target)"),
     "dhw_usage_temp": (0, 60, 1, "Tapwater boven minimaal op geleerde tapmomenten (°C, 0 = uit)", "DHW top minimum at learned usage times (°C, 0 = off)"),
+    "dhw_ride": (0, 1, 1, "Tapwater meeliften op een stookbeurt (1 = aan, 0 = uit)", "DHW rides along with a heating run (1 = on, 0 = off)"),
     "legionella_auto_days": (0, 21, 1, "Automatische desinfectie na zoveel dagen zonder ≥ 60 °C (0 = uit)", "Automatic disinfection after days without ≥ 60 °C (0 = off)"),
     "silent_above": (-5, 10, 0.5, "Altijd Stil boven (°C buiten)", "Always Silent above (°C outside)"),
     "silent_release": (-5, 10, 0.5, "Koud: Normaal/opschalen onder (°C buiten)", "Cold: Normal/scaling below (°C outside)"),

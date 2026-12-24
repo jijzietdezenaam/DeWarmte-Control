@@ -118,7 +118,7 @@ class V4:
         flowing = (_f(v.get("ao_hm_flow")) or 0) > 3 and not defrost
         sun, wind = self._sun_wind(now)
         vals = {"to": to, "p": _f(v.get("ao_pm_w")), "q": _f(v.get("ao_hm_kw")), "f": _f(v.get("f_comp")),
-                "defrost": 1.0 if defrost else 0.0, "dhw": 1.0 if d.get("source_support") else 0.0,
+                "defrost": 1.0 if defrost else 0.0, "dhw": 1.0 if d.get("source_support") or d.get("source_hold") else 0.0,
                 "silent": 1.0 if v.get("power_mode") == 2 else 0.0, "sun": sun, "wind": wind}
         if flowing:
             vals["ts"] = _f(v.get("t_supply"))

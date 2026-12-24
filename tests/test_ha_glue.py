@@ -158,7 +158,9 @@ async def main():
     c = coord.DeWarmteCoordinator(h, Entry())
     c.bus = bus.ModbusBus(c._send, timeout=0.1, quiet=0.02, gap=0.0)
     await c.async_setup()
-    data = None
+    data = await c._async_update_data()
+    assert data["d"]["dhw_setpoint_advice"] == 45.0 and "stookbeurt" in data["d"]["dhw_reason"]   # tapwater wacht
+    c.engine._run_since = time.monotonic() - 11 * 60                         # compressor draait al 11 min: liften
     for i in range(3):
         data = await c._async_update_data()
         await asyncio.sleep(0)
@@ -276,6 +278,14 @@ async def main():
     assert c.disinfect is None and writes[-1][:2] == (2, 6) and writes[-1][2] != 62
     assert any(n[0] == "dewarmte_desinfectie" and "geslaagd" in n[1] for n in notes)
 
+    # ---- automatische desinfectie wacht op een stookbeurt (hooguit een dag)
+    c.engine.last_hot = time.time() - 7.2 * 86400; PT[53] = 50; f0 = SUN[64]; SUN[64] = 0
+    for _ in range(2):
+        for st in c._sched.values(): st["next"] = 0.0
+        c._last_plan = 0; await c._async_update_data()
+    assert c.disinfect is None and not c.engine.running
+    SUN[64] = f0
+    for st in c._sched.values(): st["next"] = 0.0
     # ---- automatische desinfectie: 8 dagen niet heet -> start vanzelf (ook zonder goedkoopste moment)
     c.engine.last_hot = time.time() - 8.2 * 86400; PT[53] = 50
     c._last_plan = 0; await c._async_update_data()

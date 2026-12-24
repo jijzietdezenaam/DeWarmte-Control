@@ -70,7 +70,7 @@ SENSORS: tuple[DWSensor, ...] = (
     DWSensor(key="t_supply", name="Aanvoertemperatuur", device_class=T, state_class=M, native_unit_of_measurement=C, value_fn=v("t_supply")),
     DWSensor(key="t_return", name="Retourtemperatuur", device_class=T, state_class=M, native_unit_of_measurement=C, value_fn=v("t_return")),
     DWSensor(key="f_comp", name="Compressorfrequentie", device_class=SensorDeviceClass.FREQUENCY, state_class=M, native_unit_of_measurement=UnitOfFrequency.HERTZ, value_fn=v("f_comp")),
-    DWSensor(key="run_state", name="Bedrijfstoestand", value_fn=lambda d: run_state_text(d["v"].get("run_state_1"))),
+    DWSensor(key="run_state", name="Bedrijfstoestand", value_fn=lambda d: run_state_text(d["v"].get("run_state_1"), d["v"].get("compressor_running"))),
     DWSensor(key="flow_ao", name="Debiet pomp AO", state_class=M, native_unit_of_measurement="L/min", value_fn=v("ao_hm_flow")),
     DWSensor(key="p_th_ao", name="Thermisch vermogen pomp AO", device_class=SensorDeviceClass.POWER, state_class=M, native_unit_of_measurement=UnitOfPower.KILO_WATT, value_fn=v("ao_hm_kw")),
     DWSensor(key="p_el_ao", name="Elektrisch vermogen pomp AO", device_class=SensorDeviceClass.POWER, state_class=M, native_unit_of_measurement=UnitOfPower.WATT, value_fn=v("ao_pm_w")),

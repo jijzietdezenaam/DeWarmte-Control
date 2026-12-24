@@ -45,6 +45,13 @@ staan op de laatste waarden. Deze keuze blijft bewaard na een herstart.
 - Geen verwarming boven 18 °C buiten (hervat onder 16 °C).
 - Vermogensmodus: boven *Altijd Stil boven* (standaard 3 °C) altijd Stil; onder *Koud* (standaard 2 °C) minimaal Normaal en Boost bij aanhoudend tekort (instelbaar: *Bij kou minimaal Normaal* = 0 geeft het oude gedrag: start Stil, opschalen bij tekort).
 - Pomp T: als die draait op koud bronwater (< 18 °C) gaat de pomp AO aan met minimaal 30 °C aanvoer.
+- Tapwater lift mee (V4 beta17): in het stookseizoen gaat het setpoint alleen boven het minimum als de buitenunit al
+  minstens 10 min draait en de boiler genoeg is afgekoeld om meteen te starten. Zakt de boiler eerder onder het
+  minimum, dan start Pomp T gewoon zelf. Zijn de kamers klaar terwijl Pomp T nog bezig is, dan draait de buitenunit
+  door als bron (max. 2 uur). Uitzetten: optie *Tapwater meeliften op een stookbeurt* = 0.
+- Minimale looptijd (V4 beta17): in de eerste 30 min van een stookbeurt zakt het aanvoersetpoint niet onder de
+  watertemperatuur, want dan slaat de unit zelf af. Is de compressor al zelf gestopt en is er geen vraag, dan gaat
+  de unit meteen uit in plaats van nog een keer te starten.
 - Tapwater: minimaal 45 °C, daarboven op prijs (< 0,20 → 60, < 0,26 → 55, < 0,30 → 50, anders 45, negatief → 70).
 
 ## Uurrapport
